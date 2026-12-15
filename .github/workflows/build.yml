@@ -1,0 +1,76 @@
+name: Build Valhall Ramlan (BOTW-only, Lemon FG)
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "versionName, e.g. 2.0.0-ramlan.6"
+        required: true
+        default: "2.0.0-ramlan.6"
+      version_code:
+        description: "versionCode (must increase)"
+        required: true
+        default: "20000005"
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout overlay
+        uses: actions/checkout@v4
+        with:
+          path: overlay
+      - name: Clone upstream at pinned commit
+        run: |
+          git clone https://github.com/NeeKinG-bot/valhall-native.git valhall
+          git -C valhall checkout db974fa5dfae2a427a5d65c61653f3614fb73ab4
+      - name: Apply overlay onto upstream
+        run: |
+          rsync -a --exclude='.github/' --exclude='README.md' overlay/ valhall/
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - name: Install Android SDK 36 + NDK 30 + CMake 3.30.4
+        run: |
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platforms;android-36" "build-tools;36.0.0" \
+            "ndk;30.0.16248370" "cmake;3.30.4" >/dev/null
+      - name: Full Gradle build (assembleRelease)
+        working-directory: valhall/android/app
+        run: |
+          ./gradlew assembleRelease --no-daemon \
+            -PnxApp=peanuts -PnxAppId=mali.ramlan \
+            -PnxLabel="Valhall Ramlan" \
+            -PnxVersion="${{ inputs.version || '2.0.0-ramlan.6' }}" \
+            -PnxVersionCode="${{ inputs.version_code || '20000005' }}" \
+            -PnxGames=01007EF00011E000
+      - name: Decode keystore secret (optional)
+        env:
+          KS_B64: ${{ secrets.RAMLAN_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$KS_B64" ]; then
+            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/ramlan.keystore"
+            echo "KEYSTORE_FILE=$RUNNER_TEMP/ramlan.keystore" >> "$GITHUB_ENV"
+          else
+            echo "::warning::RAMLAN_KEYSTORE_B64 secret missing; APK will be unsigned"
+          fi
+      - name: BOTW-only slim + sign + zip
+        working-directory: valhall
+        env:
+          KEYSTORE_PASS: ${{ secrets.RAMLAN_KEYSTORE_PASS }}
+          KEY_ALIAS: ${{ secrets.RAMLAN_KEY_ALIAS }}
+        run: |
+          APK=$(find android/app/build/outputs/apk -name '*.apk' | head -1)
+          echo "built: $APK"
+          bash scripts/ci_slim_sign.sh "$PWD/$APK" "$PWD/ValhallNative-ramlan.apk"
+          zip -9 ValhallNative-ramlan.zip ValhallNative-ramlan.apk
+          ls -lh ValhallNative-ramlan.*
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ValhallNative-ramlan
+          path: |
+            valhall/ValhallNative-ramlan.zip
+            valhall/ValhallNative-ramlan.apk
+          retention-days: 30
