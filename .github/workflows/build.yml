@@ -37,6 +37,17 @@ jobs:
           yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
             "platforms;android-36" "build-tools;36.0.0" \
             "ndk;30.0.16248370" "cmake;3.30.4" >/dev/null
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Build on-device packer stage
+        working-directory: valhall
+        run: |
+          export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/30.0.16248370"
+          command -v zsh >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq zsh ninja-build; }
+          command -v ninja >/dev/null || { sudo apt-get update -qq && sudo apt-get install -y -qq ninja-build; }
+          zsh peanuts/scripts/ondevice-stage.sh "$RUNNER_TEMP/stage-work" all
+          ls "$RUNNER_TEMP/stage-work/stage/lib"
       - name: Full Gradle build (assembleRelease)
         working-directory: valhall/android/app
         run: |
@@ -45,7 +56,8 @@ jobs:
             -PnxLabel="Valhall Ramlan" \
             -PnxVersion="${{ inputs.version || '2.0.0-ramlan.6' }}" \
             -PnxVersionCode="${{ inputs.version_code || '20000005' }}" \
-            -PnxGames=01007EF00011E000
+            -PnxGames=01007EF00011E000 \
+            -PnxPackStage="$RUNNER_TEMP/stage-work/stage"
       - name: Decode keystore secret (optional)
         env:
           KS_B64: ${{ secrets.RAMLAN_KEYSTORE_B64 }}
