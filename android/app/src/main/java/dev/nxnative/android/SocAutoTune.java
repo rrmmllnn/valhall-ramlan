@@ -348,7 +348,7 @@ public final class SocAutoTune {
             lines.add("DM_VK_MALI_NO_AFBC=1");      // AFBC on except danger pairs; =1 old behaviour if colours break
             lines.add("DM_VK_DISPATCH_DEFER=1");    // compute need not close the MRT pass; =0 old behaviour
             lines.add("DM_RES_SCALE_MODE=off");    // 0.5x only POT shadow/cube + <=640 bloom targets; scene stays full; =off disables
-            lines.add("DM_VK_TEX_ANISO_MAX=0");     // anisotropy cap; =0 guest samplers as-is
+            lines.add("DM_VK_TEX_ANISO_MAX=2");     // ramlan.16: aniso cap 2 alone (ramlan.15 colours clean; GPU busy p50 44ms grass scene); =0 guest as-is
             lines.add("DM_VK_TEX_LOD_BIAS=0");    // +0.5 mip bias (float env); =0 off
             // VRS 2x2 VFX skipped in ramlan.11: no fragment-shading-rate extension/feature/pipeline
             // state in the host and no provable VFX-only draw marker (see implementation report)
