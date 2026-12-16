@@ -295,7 +295,7 @@ public final class SocAutoTune {
         // ramlan.10: BOTW gets LOAD_DC=2 and no ADPF cap. These must be set here,
         // once: duplicate env keys later in the list are dropped, first wins
         // (ramlan.9's log proved LOAD_DC stayed 1 and ADPF stayed 60).
-        lines.add(BOTW_TITLE_ID.equals(id) ? "DM_VK_MALI_LOAD_DC=1" : "DM_VK_MALI_LOAD_DC=1");
+        lines.add(BOTW_TITLE_ID.equals(id) ? "DM_VK_MALI_LOAD_DC=2" : "DM_VK_MALI_LOAD_DC=1"); // ramlan.26: quad fullscreen lighting/post skip tile load (Arm loadOp DC)
         lines.add("DM_VK_THERMAL_BG_C=72");
         if (BOTW_TITLE_ID.equals(id)) {
             lines.add("DM_VK_COMPILER_BG_CORES=1");
@@ -343,7 +343,7 @@ public final class SocAutoTune {
             // WORKER_FRAMES=2 lets next frame record overlap; PUSH_DELTA cuts encoder
             // descriptor writes (~4500 sets/frame); GPU_FLOOR_PERIOD unclamps ADPF
             // target from 33.3ms so clocks can rise. FS_RELAXED stays 0 (glitch suspect).
-            lines.add("DM_VK_CHUNK_PASS=500"); // ramlan.25: revert 150, ramlan.21 value
+            lines.add("DM_VK_CHUNK_PASS=0"); // ramlan.26: upstream Mali default; splitting MRT pass = store+load all attachments per split
             lines.add("DM_VK_WORKER_FRAMES=2");
             lines.add("DM_VK_PUSH_DELTA=1");
             lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7");
@@ -355,14 +355,14 @@ public final class SocAutoTune {
             lines.add("DM_VK_FS_RELAXED=0");        // fp16 material fragment arithmetic; =0 off, =2 also Inputs/samples
             lines.add("DM_VK_POOL_FB=0");           // restore early-ZS on alpha-test grass; =1 back if pool textures go missing
             lines.add("DM_VK_INSTANCE=1");          // instanced vegetation runs; Game settings toggle writes the same key first when on
-            lines.add("DM_VK_MALI_NO_AFBC=1"); // ramlan.19: AFBC on learned-safe images, danger pairs still off      // AFBC on except danger pairs; =1 old behaviour if colours break
+            lines.add("DM_VK_MALI_NO_AFBC=3"); // ramlan.26: AFBC on learned-safe, danger pairs off // ramlan.19: AFBC on learned-safe images, danger pairs still off      // AFBC on except danger pairs; =1 old behaviour if colours break
             lines.add("DM_VK_DISPATCH_DEFER=1");    // compute need not close the MRT pass; =0 old behaviour
             lines.add("DM_RES_SCALE_MODE=off");   // ramlan.17: selective 0.5x POT shadow/cube + <=640 bloom only; scene stays full res; =off disables
             lines.add("DM_VK_TEX_ANISO_MAX=0"); // ramlan.19     // ramlan.16: aniso cap 2 alone (ramlan.15 colours clean; GPU busy p50 44ms grass scene); =0 guest as-is
             lines.add("DM_VK_TEX_LOD_BIAS=0"); // ramlan.19: texture bandwidth, blur cost // ramlan.18: texture bandwidth    // +0.5 mip bias (float env); =0 off
             // VRS 2x2 VFX skipped in ramlan.11: no fragment-shading-rate extension/feature/pipeline
             // state in the host and no provable VFX-only draw marker (see implementation report)
-            lines.add("DM_VK_CLASSIC_RP=0"); // ramlan.19: classic render passes, less CPU/pass        // classic render passes (MRT DC ops are in the rpkey since ramlan.8); =0 dynamic
+            lines.add("DM_VK_CLASSIC_RP=1"); // ramlan.26: classic RP, tile merging path, DC ops in rpkey // ramlan.19: classic render passes, less CPU/pass        // classic render passes (MRT DC ops are in the rpkey since ramlan.8); =0 dynamic
             lines.add("DM_VK_FB_LOOP=1"); // ramlan.19: keep feedback passes in tile; decals may go stale          // no attachment feedback-loop extensions; =1 back if decals go stale
             lines.add("DM_VK_FRAME_RATE=0"); // ramlan.19: release 60Hz window vote, 120Hz panel        // release the ~60 Hz window frame-rate vote; =1 old behaviour
             lines.add("DM_VK_TEX_SOFT_LEVELS=1"); // ramlan.19: drop 2 finest mips, close blur   // soft textures drop 2 finest mips; =1 back if close textures blur
