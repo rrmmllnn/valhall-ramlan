@@ -295,7 +295,7 @@ public final class SocAutoTune {
         // ramlan.10: BOTW gets LOAD_DC=2 and no ADPF cap. These must be set here,
         // once: duplicate env keys later in the list are dropped, first wins
         // (ramlan.9's log proved LOAD_DC stayed 1 and ADPF stayed 60).
-        lines.add(BOTW_TITLE_ID.equals(id) ? "DM_VK_MALI_LOAD_DC=2" : "DM_VK_MALI_LOAD_DC=1");
+        lines.add(BOTW_TITLE_ID.equals(id) ? "DM_VK_MALI_LOAD_DC=1" : "DM_VK_MALI_LOAD_DC=1");
         lines.add("DM_VK_THERMAL_BG_C=72");
         if (BOTW_TITLE_ID.equals(id)) {
             lines.add("DM_VK_COMPILER_BG_CORES=1");
@@ -355,15 +355,15 @@ public final class SocAutoTune {
             lines.add("DM_VK_FS_RELAXED=0");        // fp16 material fragment arithmetic; =0 off, =2 also Inputs/samples
             lines.add("DM_VK_POOL_FB=0");           // restore early-ZS on alpha-test grass; =1 back if pool textures go missing
             lines.add("DM_VK_INSTANCE=1");          // instanced vegetation runs; Game settings toggle writes the same key first when on
-            lines.add("DM_VK_MALI_NO_AFBC=3"); // ramlan.19: AFBC on learned-safe images, danger pairs still off      // AFBC on except danger pairs; =1 old behaviour if colours break
+            lines.add("DM_VK_MALI_NO_AFBC=1"); // ramlan.19: AFBC on learned-safe images, danger pairs still off      // AFBC on except danger pairs; =1 old behaviour if colours break
             lines.add("DM_VK_DISPATCH_DEFER=1");    // compute need not close the MRT pass; =0 old behaviour
             lines.add("DM_RES_SCALE_MODE=both");   // ramlan.17: selective 0.5x POT shadow/cube + <=640 bloom only; scene stays full res; =off disables
             lines.add("DM_VK_TEX_ANISO_MAX=1"); // ramlan.19     // ramlan.16: aniso cap 2 alone (ramlan.15 colours clean; GPU busy p50 44ms grass scene); =0 guest as-is
             lines.add("DM_VK_TEX_LOD_BIAS=1.0"); // ramlan.19: texture bandwidth, blur cost // ramlan.18: texture bandwidth    // +0.5 mip bias (float env); =0 off
             // VRS 2x2 VFX skipped in ramlan.11: no fragment-shading-rate extension/feature/pipeline
             // state in the host and no provable VFX-only draw marker (see implementation report)
-            lines.add("DM_VK_CLASSIC_RP=1"); // ramlan.19: classic render passes, less CPU/pass        // classic render passes (MRT DC ops are in the rpkey since ramlan.8); =0 dynamic
-            lines.add("DM_VK_FB_LOOP=0"); // ramlan.19: keep feedback passes in tile; decals may go stale          // no attachment feedback-loop extensions; =1 back if decals go stale
+            lines.add("DM_VK_CLASSIC_RP=0"); // ramlan.19: classic render passes, less CPU/pass        // classic render passes (MRT DC ops are in the rpkey since ramlan.8); =0 dynamic
+            lines.add("DM_VK_FB_LOOP=1"); // ramlan.19: keep feedback passes in tile; decals may go stale          // no attachment feedback-loop extensions; =1 back if decals go stale
             lines.add("DM_VK_FRAME_RATE=0"); // ramlan.19: release 60Hz window vote, 120Hz panel        // release the ~60 Hz window frame-rate vote; =1 old behaviour
             lines.add("DM_VK_TEX_SOFT_LEVELS=2"); // ramlan.19: drop 2 finest mips, close blur   // soft textures drop 2 finest mips; =1 back if close textures blur
             // ramlan.19 aggressive 30fps package (user order, no half measures):
@@ -371,8 +371,8 @@ public final class SocAutoTune {
             // (uking_grass 1.6.0 variants, visual cost: grass thins/vanishes);
             // depth-feedback pass splits off; DS state not re-set per pass.
             lines.add("DM_VK_PRESENT_MAILBOX=1");
-            lines.add("DM_VK_SKIP_FS=166f0c555392f029,832b7f0d0af03b71,52b799001a444c0b,fac3686411746c14,8d56b5cee7c434f6,4a25a30c9e7b6d4d,4f067ccbd643d2e5,dc84208fb9723416");
-            lines.add("DM_VK_DEPTH_FEEDBACK_SPLIT=0");
+            lines.add("DM_VK_SKIP_FS=10b6fb3c247ef00f,166f0c555392f029,1a921285a2c09e75,1dad6e1cf8a07a7b,2521395c4983a63a,35c3f9bf2c37220d,3e78cfe8e41b9164,41b7ddfdb319b3ff,4a25a30c9e7b6d4d,4f067ccbd643d2e5,52b799001a444c0b,65227fe092718397,6fe615e2b7fdb29b,757497916e7cd6c6,83204244180f2022,832b7f0d0af03b71,8c3bd3f83fc79db3,8d56b5cee7c434f6,991cac424e1c0b68,ac9d85097f09a1ae,b3f7a1bc7396d5d2,c660cc38d90f3805,db7d7e67c8049f22,dc84208fb9723416,de77f7c7b5e4b4eb,e53377a2ba12b279,ef16b8b87dda1e3d,fac3686411746c14,fb3b9afabbed4771,fcb3e77a944092fd");
+            lines.add("DM_VK_DEPTH_FEEDBACK_SPLIT=1");
             lines.add("DM_VK_DS_PASS=0");
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
             if (shouldUseBundledMaliSx2(c, id, chip)) {

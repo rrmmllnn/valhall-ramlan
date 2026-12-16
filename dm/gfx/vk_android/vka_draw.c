@@ -3613,9 +3613,9 @@ static int ss_slot(uint64_t vs, uint64_t fs, uint64_t gs) {
 }
 static void ss_tick(void) { if (!g_ss_t0) g_ss_t0 = ss_now(); if (!(++g_ss_tick & 4095) && ss_now() - g_ss_t0 > 2000000000ull) ss_dump(); }
 static int skip_fs(uint64_t fs) {
-    static uint32_t gen = ~0u; static uint64_t keys[8]; static int nk;
+    static uint32_t gen = ~0u; static uint64_t keys[64]; static int nk; /* ramlan.20: up to 64 (BOTW grass 1.6.0+1.9.0 = 30 keys) */
     uint32_t g = atomic_load_explicit(&vka_env_gen, memory_order_relaxed);
-    if (g != gen) { gen = g; nk = 0; const char *e = getenv("DM_VK_SKIP_FS"); while (e && *e && nk < 8) { char *end; uint64_t k = strtoull(e, &end, 16); if (end == e) break; keys[nk++] = k; e = *end ? end + 1 : end; } }
+    if (g != gen) { gen = g; nk = 0; const char *e = getenv("DM_VK_SKIP_FS"); while (e && *e && nk < 64) { char *end; uint64_t k = strtoull(e, &end, 16); if (end == e) break; keys[nk++] = k; e = *end ? end + 1 : end; } }
     for (int i = 0; i < nk; i++) if (keys[i] == fs) return 1;
     return 0;
 }
@@ -3992,7 +3992,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         d->b.base_instance = (uint32_t)(dw ? dw->base_instance : di->base_instance);
         ind = 0;
     }
-    if (!mesh && sh[1] && skip_fs(sh[1]->key)) { g_skipped++; return; }
+    if (!mesh && sh[1] && skip_fs(sh[1]->key)) { static _Atomic unsigned long long skn; if (atomic_fetch_add(&skn,1)%10000==0) VLOG("skip_fs: dropped %llu draws so far (last %016llx)", (unsigned long long)skn, (unsigned long long)sh[1]->key); g_skipped++; return; }
     if (bisect_drop(sh)) { g_skipped++; return; }
     if (!mesh && VKA_ENV("DM_VK_SHADER_STATS", 0)) {
         int slot = ss_slot(sh[0]->key, sh[1] ? sh[1]->key : 1, sh[2] ? sh[2]->key : 0); g_ss_last = slot;
