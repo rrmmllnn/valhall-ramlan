@@ -323,6 +323,17 @@ public final class SocAutoTune {
             // resolution; the user chose full res and engine optimisation instead. The
             // user's own Resolution scale choice still wins when they set one.
             lines.add("DM_VK_TEX_SOFT=1");     // ramlan: soft textures save RAM
+            // ramlan.9: real fps stuck 14-15 at full res after MRT dead-slot DC, so
+            // attack the next measured candidates together: submit chunks of 300
+            // draws instead of Mali's 2000 so the GPU starts while the rest records
+            // (CHUNK_PASS stays 0 on Mali), LOAD_DC=2 so quad lighting/post passes
+            // skip the tile load too, ADPF cap lifted from 60 (thermal guard 72C
+            // still applies), and PROF on so the log carries mrt_dc/gpu-busy pace
+            // counters for the next decision.
+            lines.add("DM_VK_CHUNK=300");
+            lines.add("DM_VK_MALI_LOAD_DC=2");
+            lines.add("DM_VK_ADPF_CAP_PCT=100");
+            lines.add("DM_VK_PROF=1");
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
             if (shouldUseBundledMaliSx2(c, id, chip)) {
                 summary = "BOTW (" + tierLabel + "): 30 fps · " + I18n.t(
