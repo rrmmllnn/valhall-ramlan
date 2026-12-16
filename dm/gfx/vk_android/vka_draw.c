@@ -51,6 +51,12 @@ static uint64_t g_draws, g_skipped, g_dispatches;
 static uint64_t g_skip_warm;   // PEANUTS: the skips while a pipeline is made in the background (DM_VK_PSO_ASYNC), not a device cause; also counted in g_skipped (vka_warmnote.h)
 static uint64_t g_skip_dev[VKS_N];   // the skips whose cause is the device or its driver (vka_skipwarn.h), also counted in g_skipped; read by vka_draw_skips
 static uint32_t g_claim_words;   // the draw's claim words (an upper bound of its primitives): 0 = its geometry shader takes no claim
+static void dd_cb_switch(void);   // ramlan.11 DM_VK_DISPATCH_DEFER (below, after the binding walk): queued dispatches flushed before the command buffer changes
+static void dd_sub_begin(void);
+static int dd_pending(void);
+static void dd_force_reader(void);
+static void dd_draw_check(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int has_rt, const p_draw *dw, const p_draw_idx *di);
+static void dd_ub_update(uint64_t dst, uint64_t n);   // an inline uniform update over a queued dispatch's buffers flushes it first (guest order)
 #define SKIPD(c, ...) do { g_skip_dev[c]++; SKIP(__VA_ARGS__); } while (0)   // (SKIP, counted as a device cause)
 #define SKIP(...) do { g_skipped++; static _Atomic int n_; if (atomic_fetch_add(&n_, 1) < 4) VRED(__VA_ARGS__); return; } while (0)
 // PEANUTS begin: the uses of guest memory that is not placed, counted by kind. Each site's [RED] line prints its first one to four times only, so a log did not say
@@ -189,6 +195,7 @@ static int g_tbs_on; static uint64_t g_tbs_sub = 1;   // PEANUTS: static texel b
 static void vin_cache_reset(void);
 static void pd_gfx_reset(void);
 void vka_draw_sub_begin(VkCommandBuffer cb, unsigned slot) {
+    dd_sub_begin();   // ramlan.11: a queued dispatch never crosses a submission (dropped and logged if the pass end that flushes it never came)
     g_cb = cb; g_slot = slot % NSLOT; vka_dyn_invalidate();
     rp_miss_reset();
     { void vka_mem_rec_thread(void); vka_mem_rec_thread(); }   // the address lookups' cache outside TLS for the recording thread (vka_mem.c)
@@ -254,9 +261,17 @@ static struct {
     int rt_cont, dread, dloop;                           // SET_RT continued the pass; a draw of the pass sampled its depth attachment; a draw of the pass entered a depth feedback loop (V.fb_loop)   // PEANUTS: dloop
     int dwrote;                                          // PEANUTS: the pass wrote its depth / stencil attachment (a draw, a clear in it, a CLEAR load op): a draw sampling it ends the pass first (vka_dfeed_split)
     int oqsys;                                           // PEANUTS: a draw of the pass announced the feedback loop for an occlusion query (DM_VK_OQ_SYSMEM, vka_oqsys.h)
+    int tf;                                              // ramlan.11: a draw of the pass captured transform feedback (its copies land at vka_rp_end, after a deferred dispatch would run: no deferral then)
     struct { vka_img *im, *sh; uint32_t lv, l0, nl, bw, bh; VkBuffer zb; VkDeviceSize zo; } bc[8]; int nbc;   // block-compressed targets drawn through their shadows (bcrt_attach), copied back at the pass end   // PEANUTS: zb is the staging buffer of a depth texture drawn through a colour view (zrt_attach)
     int rsc; float rsf;                                  // PEANUTS: its targets are scaled images (DM_RES_SCALE, vka_rp_rs), and the factor (1.0 when not): viewports and scissors are scaled by it
 } R;
+// ramlan.11 DM_VK_DISPATCH_DEFER (default 0): a compute dispatch that arrives with a pass open is queued instead of ending the pass at once, when it provably
+// touches no attachment of the open pass (dead MRT DONT_CARE slots included: those split exactly as before) and every later draw of the pass is checked
+// against its read/write set before recording (a reader/writer draw ends the pass and flushes the queue first, in guest order). The queue also flushes at
+// every pass end (vka_rp_end, so at submission/chunk ends too) and before an ineligible dispatch. Machinery below, after the binding walk (dd_try_queue)
+enum { DD_NATURAL, DD_READER, DD_FORCED, DD_SWITCH };
+static uint64_t g_dd_defer, g_dd_flushed, g_dd_events, g_dd_reader, g_dd_forced, g_dd_crossed, g_dd_inelig, g_dd_dropped;
+static uint32_t g_dd_maxq;
 // Deferred pre-fragment synchronization for scoped render-pass / clear barriers (DM_VK_RP_SCOPED_BAR)
 static VkPipelineStageFlags g_rp_vs_owed;
 static VkAccessFlags g_rp_vs_acc;
@@ -359,6 +374,7 @@ static void ub_flush(void) {
 void vka_ub_flush(void) { if (!R.on && UB.q.n) { vka_disp_settle(g_cb); ub_flush(); } }   // PEANUTS: flush outside-pass deferred UBs
 static void inst_close(void);
 int vka_rp_ub_defer(uint64_t dst, uint64_t n, const void *data) {
+    dd_ub_update(dst, n);   // ramlan.11: an update over a queued dispatch's buffers ends the pass and flushes it first, so it reads the pre-update bytes
     if (!g_cb || !n || n > 65536 || !VKA_ENV("DM_VK_UB_DEFER", 1)) return 0;   // PEANUTS: also allow outside a pass
     if (!R.on && !VKA_ENV("DM_VK_UB_DEFER_OUTSIDE", 1)) return 0;   // PEANUTS: toggle just outside-pass deferral
     for (uint64_t done = 0; done < n;) {
@@ -524,6 +540,7 @@ void vka_rp_note_ts(void) { if (R.on && R.df) g_zs.nts++; if (g_zlog_pass && zlo
 // Game barriers (OP_BARRIER) that came with a pass open: taken inside it (DM_VK_BAR_KEEP), ended it at once, ended it later at a draw that needed it (bar_hazard)
 static uint64_t g_bar_in, g_bar_kept, g_bar_late;
 int vka_rp_on(void) { return R.on; }
+static void dd_flush(void);   // ramlan.11 DM_VK_DISPATCH_DEFER: the queued dispatches, recorded once the pass is ended (below)
 void vka_rp_end(void) {
     vka_rcg_close();   // PEANUTS: DM_VK_RC_GPU: a conditional rendering begun in the pass ends in it, before the pending clears (which no render condition covers)
     if (PC.n) pc_flush();
@@ -563,6 +580,7 @@ void vka_rp_end(void) {
         else if (R.bc_x1 > R.bc_x0 && R.bc_y1 > R.bc_y0) vka_tex_bc_sync_queue_rect(R.cim[i], R.clv[i], R.cl0[i], R.cnl_ci[i], R.bc_x0, R.bc_y0, R.bc_x1 - R.bc_x0, R.bc_y1 - R.bc_y0);
     }
     // PEANUTS end
+    { int was_on = R.on; R.on = 0; dd_flush(); R.on = was_on; }   // ramlan.11: deferred dispatches run here, after the pass store/barrier and the BC copyback, before the deferred uniform copies that followed them in guest order (R.on down so their own vka_rp_end is a no-op)
     if (!vka_ub_cross_pass()) ub_flush();          // inline uniform updates deferred during the pass: copied into placed guest RAM
     vka_tf_flush(g_cb);  // PEANUTS: what the pass's draws captured by transform feedback: copied into the game's buffers (vka_tf.c)
     pd_gfx_reset();
@@ -1191,7 +1209,7 @@ int vka_rp_open_for(const p_set_rt *rt, int has_rt) { return R.on && rt_same(rt,
 int vka_rp_depth(uint32_t *w, uint32_t *h) { if (w) *w = R.area.extent.width; if (h) *h = R.area.extent.height; return R.on && (R.df || R.sf); }
 // The draw about to come may start a new part of the submission: no pass is open over its targets and no clear waits for them (an open pass over other targets ends at it anyway)
 int vka_rp_split_ok(const p_set_rt *rt, int has_rt) { return R.on ? !rt_same(rt, has_rt, &R.rt, R.has_rt) : PC.n ? has_rt && !rt_same(rt, has_rt, &PC.rt, 1) : 1; }
-void vka_draw_cb_switch(VkCommandBuffer cb) { if (!cb) rp_vs_reset(); g_cb = cb; vka_dyn_invalidate(); }   // the submission goes on in another command buffer (vka_exec.c chunk): its bound state is gone
+void vka_draw_cb_switch(VkCommandBuffer cb) { if (cb != g_cb) dd_cb_switch(); if (!cb) rp_vs_reset(); g_cb = cb; vka_dyn_invalidate(); }   // the submission goes on in another command buffer (vka_exec.c chunk): its bound state is gone; ramlan.11: queued dispatches flush into the old buffer first
 // Before a clear of these targets records anything (vka_tex_get may record a first upload): a pass over other targets ends, pending clears of other targets are done
 void vka_rp_prep_clear(const p_set_rt *rt, int has_rt) {
     if (R.on) { if (!rt_same(rt, has_rt, &R.rt, R.has_rt)) vka_rp_end(); }
@@ -2451,6 +2469,14 @@ void vka_drv_memo_stats(char *b, size_t n) {
     mrt0 = g_mrt_dc_atts; mrtb0 = g_mrt_dc_bytes;
     if (g_prof_all && dmrt)
         VLOG("mrt_dc: atts %llu, tile traffic skipped %.1f MiB (DM_VK_MRT_DC=0 disables)", (unsigned long long)dmrt, (double)dmrtb / 1048576.0);
+    { static uint64_t dd0, df0;   // ramlan.11: dispatch-defer counters, logged while they move (only with DM_VK_DISPATCH_DEFER=1)
+      if (g_dd_defer != dd0 || g_dd_flushed != df0) {
+          VLOG("dispatch_defer: deferred %llu, flushed %llu in %llu pass ends (reader %llu, forced %llu), draws crossed %llu, ineligible %llu, max queue %u, dropped %llu (DM_VK_DISPATCH_DEFER=0 disables)",
+               (unsigned long long)(g_dd_defer - dd0), (unsigned long long)(g_dd_flushed - df0), (unsigned long long)g_dd_events,
+               (unsigned long long)g_dd_reader, (unsigned long long)g_dd_forced, (unsigned long long)g_dd_crossed,
+               (unsigned long long)g_dd_inelig, g_dd_maxq, (unsigned long long)g_dd_dropped);
+          dd0 = g_dd_defer; df0 = g_dd_flushed; g_dd_events = g_dd_reader = g_dd_forced = g_dd_crossed = g_dd_inelig = 0; g_dd_maxq = 0;
+      } }
     uint64_t dlp = g_ldc_passes - lp0, dla = g_ldc_atts - la0;
     uint64_t rdi = g_ldc_rej_disc - rdi0, rvp = g_ldc_rej_vp - rvp0, rsc_ = g_ldc_rej_sc - rsc0, rds = g_ldc_rej_ds - rds0, rmi = g_ldc_rej_misc - rmi0, rat = g_ldc_rej_att - rat0;
     uint64_t rclr = g_ldc_rej_clr - rclr0, rbld = g_ldc_rej_bld - rbld0, rfout = g_ldc_rej_fout - rfout0, rmask = g_ldc_rej_mask - rmask0, rext = g_ldc_rej_ext - rext0;
@@ -2760,6 +2786,245 @@ static void bc_sync_reads(vka_shader *const sh[VKA_NSTAGE], int keep_pass, const
     vka_tex_bc_sync_flush_reads(g_cb, g_bc_sampled_ids, n, NULL, 0, where);
 }
 // PEANUTS end
+
+// ---------- ramlan.11: dispatch-defer (DM_VK_DISPATCH_DEFER, default 0) ----------
+// vka_dispatch used to end the open pass unconditionally: on a TBDR GPU that stores and reloads every live attachment tile, even when the dispatch
+// neither reads nor writes any of them and the draws after it do not consume its output. With the switch on, such a dispatch is queued (its whole
+// vka_dstate snapshotted, since state records keep landing in the live one) and recorded at the pass end, in guest order relative to everything
+// that could observe it:
+//   - eligibility: the dispatch touches no attachment of the open pass in any way (sampled, storage, or a buffer range over an attachment's
+//     storage; dead MRT DONT_CARE slots are attachments here, so a dispatch touching one splits exactly as before), reads no texture pool or
+//     raw global memory, has no pending image/BC-alias work, and no deferred uniform updates or pending clears or transform-feedback captures
+//     are outstanding in the pass (their pass-end copies are ordered around the flush in vka_rp_end);
+//   - every later draw is checked before it records (dd_draw_check, from draw_body after its binding walk): a draw that reads or writes
+//     anything a queued dispatch writes or reads, reads the texture pool or raw global memory, captures transform feedback, is a mesh draw,
+//     or targets a queued dispatch's texture ends the pass first, which flushes the queue ahead of it;
+//   - an ineligible dispatch, a full queue, a command-buffer switch and every pass end (submission and chunk ends included, through
+//     vka_rp_end) flush the queue in order. Nothing crosses a submission.
+// With the switch off the queue is always empty and every hook below is a no-op: the old behaviour exactly.
+enum { DD_MAX = 8, DD_RES_MAX = 256 };
+typedef struct { uint64_t addr, size; uint64_t mem, bytes, serial; int32_t tid; uint8_t what, write; } dd_res;
+static struct { vka_dstate d; p_dispatch dp; vka_shader *cs; dd_res r[DD_RES_MAX]; int n; } g_dd[DD_MAX];   // cs: the shader resolved at queue time (the program object may be re-set before the flush)
+static int g_dd_n, g_dd_flushing, g_dd_reason;
+static vka_shader *g_dd_preset;   // the queued dispatch being flushed: vka_dispatch takes its shader from here, not from the snapshot's program pointer
+static int resolve(const prog_t *p, int st, vka_shader **out, unsigned *bad);
+static VkPipeline img_retype(vka_shader *cs, const vka_layout *lay, VkPipeline p);
+static int dd_pending(void) { return g_dd_n > 0; }
+static int dd_overlap(uint64_t a, uint64_t as, uint64_t b, uint64_t bs) {
+    return as && bs && a < b + bs && b < a + as;
+}
+static uint64_t dd_buf_size(const vka_res *r) { return r->size ? r->size : UINT64_MAX - r->addr; }   // size 0: to the end of its placed chunk
+static int dd_res_write(const vka_res *r) { return (r->flags & (DMSH_VK_BF_RW | DMSH_VK_BF_ATOMIC)) != 0; }
+// The open pass's attachment images: colour slots (dead DONT_CARE ones included), depth/stencil, and block-compressed targets with their shadows
+static int dd_atts(vka_img **out) {
+    int n = 0;
+    for (uint32_t i = 0; i < R.ncolor && i < 8; i++) if (R.catt[i]) out[n++] = R.catt[i];
+    for (int i = 0; i < R.nci && i < 8; i++) if (R.cim[i]) out[n++] = R.cim[i];
+    if (R.dim) out[n++] = R.dim;
+    for (int i = 0; i < R.nbc && i < 8; i++) { if (R.bc[i].im) out[n++] = R.bc[i].im; if (R.bc[i].sh) out[n++] = R.bc[i].sh; }
+    return n;
+}
+static int dd_img_is_att(vka_img *im, vka_img **atts, int na) {
+    for (int i = 0; i < na; i++) {
+        vka_img *a = atts[i];
+        if (im == a || im->par == a || a->par == im) return 1;
+        if (im->mem && a->mem && dd_overlap((uint64_t)(uintptr_t)im->mem, im->bytes, (uint64_t)(uintptr_t)a->mem, a->bytes)) return 1;
+    }
+    return 0;
+}
+static int dd_range_is_att(uint64_t addr, uint64_t size, vka_img **atts, int na) {
+    for (int i = 0; i < na; i++)
+        if (atts[i]->mem && dd_overlap(addr, size, (uint64_t)(uintptr_t)atts[i]->mem, atts[i]->bytes)) return 1;
+    return 0;
+}
+// Queue this dispatch instead of ending the pass: 1 = queued (the caller returns), 0 = not provably safe (the caller runs the old path, which
+// ends the pass; a queue already pending is flushed by that pass end, ahead of this dispatch, preserving guest order)
+static int dd_try_queue(vka_dstate *d, const p_dispatch *dp) {
+    if (V.cond_render || vka_nan_on() || vka_gp_active || vka_rs_on()) { g_dd_inelig++; return 0; }   // a render condition, a scan, GPU profiling or scaled targets: exact old timing
+    if (UB.q.n || PC.n || R.tf) { g_dd_inelig++; return 0; }   // pass-end copies whose order against the dispatch cannot be kept both ways
+    if (getenv("DM_VK_DISPATCH_LOG") || getenv("DM_VK_DISPATCH_SKIP") || getenv("DM_VK_DISPATCH_SKIP_KEY")) { g_dd_inelig++; return 0; }
+    vka_shader *sh[VKA_NSTAGE] = {0}; unsigned bad = 0;
+    if (!resolve(d->cprog, 5, &sh[5], &bad) || bad || !sh[5]) { g_dd_inelig++; return 0; }
+    if (VKA_ENV("DM_VK_SKIP_NDVE", 1) && vka_is_ndve_key(sh[5]->key)) { g_dd_inelig++; return 0; }   // a skipped dispatch whose barrier is the point
+    vka_layout lay; if (!vka_layout_of(sh, 1, &lay)) { g_dd_inelig++; return 0; }
+    VkPipeline p = vka_cs_pipeline_frame(sh[5], &lay);
+    if (!p) { g_dd_inelig++; return 0; }   // its pipeline is still being made: skipped now, as before, not run late at the flush
+    walk_all(d, sh);
+    if (g_wk.n[5] < 0 || g_wk.pool[5]) { g_dd_inelig++; return 0; }   // a failed walk, or texture-pool reads (any texture, an attachment among them)
+    if (make_sampled_images(sh, 1)) { g_dd_inelig++; return 0; }   // sampled images with first-use work pending
+    if (vka_tex_bc_sync_any_pending()) {
+        int nids = bc_sync_sampled_ids(sh, g_bc_sampled_ids);
+        if (vka_tex_bc_sync_reads_pending(g_bc_sampled_ids, nids, NULL, 0)) { g_dd_inelig++; return 0; }
+    }
+    if (!img_retype(sh[5], &lay, p)) { g_dd_inelig++; return 0; }   // its retyped variant is still being made
+    vka_img *atts[26]; int na = dd_atts(atts);
+    int att_sparse = 0;
+    for (int i = 0; i < na; i++) if (atts[i]->vpool) att_sparse = 1;
+    dd_res res[DD_RES_MAX]; int n = 0;
+    for (int i = 0; i < g_wk.n[5]; i++) {
+        const vka_res *r = &g_wk.r[5][i];
+        switch (r->what) {
+        case VKA_R_NULL: case VKA_R_C1: case VKA_R_SUPPORT: case VKA_R_DRV: case VKA_R_SHARED_SPILL:
+            continue;   // the replay's own buffers: no guest memory, nothing a draw observes
+        case VKA_R_BUF: {
+            uint64_t sz = dd_buf_size(r);
+            if (dd_range_is_att(r->addr, sz, atts, na)) { g_dd_inelig++; return 0; }   // a buffer over an attachment's storage
+            if (att_sparse && dd_res_write(r)) { g_dd_inelig++; return 0; }   // a sparse attachment's storage cannot be range-checked
+            if (n == DD_RES_MAX) { g_dd_inelig++; return 0; }
+            res[n++] = (dd_res){.addr = r->addr, .size = sz, .what = r->what, .write = (uint8_t)dd_res_write(r)};
+            break; }
+        case VKA_R_TEX: case VKA_R_IMG: case VKA_R_TBUF: {
+            if (!r->tid) continue;
+            if (vka_tex_id_is_buffer(r->tid)) { g_dd_inelig++; return 0; }   // a buffer texture: its copy's source range is not in the walk
+            vka_img *im = vka_tex_id_img(r->tid, g_cb);
+            if (!im || dd_img_is_att(im, atts, na)) { g_dd_inelig++; return 0; }   // unknown, or an attachment (dead DONT_CARE slots included)
+            if (n == DD_RES_MAX) { g_dd_inelig++; return 0; }
+            res[n++] = (dd_res){.mem = (uint64_t)(uintptr_t)im->mem, .bytes = im->bytes, .serial = im->serial,
+                                .tid = r->tid, .what = r->what, .write = (uint8_t)dd_res_write(r)};
+            break; }
+        default:   // raw global memory and its write log: any guest address, attachments included
+            g_dd_inelig++; return 0;
+        }
+    }
+    if (dp->ind) {   // the group counts are read by the GPU from guest memory: a later draw writing there must flush first
+        if (dd_range_is_att(dp->ind, 12, atts, na) || n == DD_RES_MAX) { g_dd_inelig++; return 0; }
+        res[n++] = (dd_res){.addr = dp->ind, .size = 12, .what = VKA_R_BUF, .write = 0};
+    }
+    typeof(g_dd[0]) *e = &g_dd[g_dd_n++];
+    e->d = *d; e->dp = *dp; e->cs = sh[5]; e->n = n; memcpy(e->r, res, (size_t)n * sizeof *res);
+    g_dd_defer++;
+    if ((uint32_t)g_dd_n > g_dd_maxq) g_dd_maxq = (uint32_t)g_dd_n;
+    return 1;
+}
+static void dd_force(int reason);
+// Record the queued dispatches now (the pass is already ended, or never was: vka_rp_end calls this between its barrier/BC copyback and the
+// deferred uniform copies, so a dispatch sees the pass's stores and not the uniform updates that followed it in guest order)
+static void dd_flush(void) {
+    if (!g_dd_n || g_dd_flushing) return;
+    int n = g_dd_n; g_dd_n = 0; g_dd_flushing = 1;
+    g_dd_flushed += (uint64_t)n; g_dd_events++;
+    if (g_dd_reason == DD_READER) g_dd_reader++; else if (g_dd_reason != DD_NATURAL) g_dd_forced++;
+    g_dd_reason = DD_NATURAL;
+    // A flush can land inside a draw's recording (the reader draw, or a pass end rp_begin/bc_sync/bar_hazard took for it): that draw's binding
+    // walk (g_wk) and buffer-texture answers (g_tig) are still live afterwards, and a dispatch's own walk would overwrite both. Save the used
+    // ranges and put them back; the dispatch walks from its snapshot as usual
+    static vka_res wk_r[VKA_NSTAGE][VKA_DESC_MAX];
+    int wk_n[VKA_NSTAGE], wk_pool[VKA_NSTAGE]; uint32_t wk_active = g_wk.active_st;
+    uint8_t wk_flags[8] = {g_wk.has_writes, g_wk.has_gmem_map, g_wk.has_buf_tex, g_wk.has_tex, g_wk.has_buf, g_wk.has_err, g_wk.scanned, g_wk.in_pass_mask};
+    uint8_t wk_rw = g_wk.has_rw_img; uint64_t wk_rp = g_wk.in_pass_rp;
+    char wk_why[VKA_NSTAGE][200]; memcpy(wk_why, g_wk.why, sizeof wk_why);
+    for (int st = 0; st < VKA_NSTAGE; st++) {
+        wk_n[st] = g_wk.n[st]; wk_pool[st] = g_wk.pool[st];
+        if (wk_n[st] > 0) memcpy(wk_r[st], g_wk.r[st], (size_t)(wk_n[st] < VKA_DESC_MAX ? wk_n[st] : VKA_DESC_MAX) * sizeof(vka_res));
+    }
+    vktb_memo tig = g_tig;
+    for (int i = 0; i < n; i++) { g_dd_preset = g_dd[i].cs; vka_dispatch(&g_dd[i].d, &g_dd[i].dp); }
+    g_dd_preset = NULL;
+    for (int st = 0; st < VKA_NSTAGE; st++) {
+        g_wk.n[st] = wk_n[st]; g_wk.pool[st] = wk_pool[st];
+        if (wk_n[st] > 0) memcpy(g_wk.r[st], wk_r[st], (size_t)(wk_n[st] < VKA_DESC_MAX ? wk_n[st] : VKA_DESC_MAX) * sizeof(vka_res));
+    }
+    g_wk.active_st = wk_active; g_wk.has_rw_img = wk_rw; g_wk.in_pass_rp = wk_rp;
+    g_wk.has_writes = wk_flags[0]; g_wk.has_gmem_map = wk_flags[1]; g_wk.has_buf_tex = wk_flags[2]; g_wk.has_tex = wk_flags[3];
+    g_wk.has_buf = wk_flags[4]; g_wk.has_err = wk_flags[5]; g_wk.scanned = wk_flags[6]; g_wk.in_pass_mask = wk_flags[7];
+    memcpy(g_wk.why, wk_why, sizeof wk_why);
+    g_tig = tig;
+    g_dd_flushing = 0;
+}
+static void dd_ub_update(uint64_t dst, uint64_t n) {
+    if (!g_dd_n || !n) return;
+    for (int q = 0; q < g_dd_n; q++)
+        for (int i = 0; i < g_dd[q].n; i++) {
+            const dd_res *x = &g_dd[q].r[i];
+            if (x->what == VKA_R_BUF && dd_overlap(x->addr, x->size, dst, n)) { dd_force(DD_FORCED); return; }
+        }
+}
+static void dd_force(int reason) {
+    if (!g_dd_n) return;
+    g_dd_reason = reason;
+    if (R.on) vka_rp_end();   // ends the pass, whose end flushes the queue
+    else dd_flush();
+}
+static void dd_force_reader(void) { dd_force(DD_READER); }
+static void dd_cb_switch(void) { dd_force(DD_SWITCH); }   // into the old command buffer, before g_cb changes
+static void dd_sub_begin(void) {
+    if (!g_dd_n) return;
+    VRED("dispatch_defer: %d queued dispatch(es) at a submission begin: dropped (their pass end never came)", g_dd_n);
+    g_dd_dropped += (uint64_t)g_dd_n; g_dd_n = 0;
+}
+// A draw about to record with dispatches queued: it may stay in the pass only when it neither reads nor writes anything a queued dispatch
+// writes or reads. Anything unprovable (texture pool, raw global memory, a failed walk, transform feedback, an unknown image) flushes first
+static void dd_draw_check(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], const p_set_rt *rt, int has_rt, const p_draw *dw, const p_draw_idx *di) {
+    if (!g_dd_n) return;
+    int hazard = d->tf_on || g_wk.has_err || g_wk.has_gmem_map || vka_oq_will_begin();   // a query this draw begins writes its result buffer at the pass end, ahead of a queued dispatch that may read it
+    for (uint32_t m = g_wk.active_st; !hazard && m; m &= m - 1) {
+        int st = __builtin_ctz(m);
+        if (st == 1 && d->rast_discard) continue;
+        if ((g_wk.pool[st] & VKA_POOL_READS) || g_wk.n[st] < 0) hazard = 1;
+    }
+    // The draw's own targets: writing a texture a queued dispatch reads or writes (it was no attachment when queued; it is one now)
+    if (!hazard && has_rt && rt) {
+        const tex_t *tg[9]; int nt = 0;
+        for (int i = 0; i < rt->n && i < 8; i++) if (rt->color[i]) tg[nt++] = rt->color[i];
+        if (rt->depth) tg[nt++] = rt->depth;
+        for (int q = 0; q < g_dd_n && !hazard; q++)
+            for (int i = 0; i < g_dd[q].n && !hazard; i++) {
+                const dd_res *x = &g_dd[q].r[i];
+                uint64_t xa = x->what == VKA_R_BUF ? x->addr : x->mem, xs = x->what == VKA_R_BUF ? x->size : x->bytes;
+                for (int t = 0; t < nt; t++)
+                    if ((x->serial && x->serial == tg[t]->serial) ||
+                        (tg[t]->mem && xa && (uint64_t)(uintptr_t)tg[t]->mem >= xa && (uint64_t)(uintptr_t)tg[t]->mem < xa + xs)) { hazard = 1; break; }
+            }
+    }
+    // Vertex, index, indirect and indirect-count ranges the draw reads: a queued write over any of them must land first
+    if (!hazard) {
+        uint64_t ra[20], rs[20]; int nr = 0;
+        for (int st = 0; st < 16; st++) if (d->vbuf[st].address) { ra[nr] = d->vbuf[st].address; rs[nr++] = d->vbuf[st].size; }
+        if (di && di->ibuf) { ra[nr] = di->ibuf; rs[nr++] = di->ind ? (uint64_t)1 << 32 : (uint64_t)(uint32_t)di->count * (di->itype == 0 ? 1 : di->itype == 1 ? 2 : 4); }
+        uint64_t ind = dw ? dw->ind : di ? di->ind : 0;
+        if (ind) { ra[nr] = ind; rs[nr++] = 20; }
+        uint64_t mdi = dw ? dw->mdi_cnt : di ? di->mdi_cnt : 0;
+        if (mdi) { ra[nr] = mdi; rs[nr++] = 4; }
+        for (int q = 0; q < g_dd_n && !hazard; q++)
+            for (int i = 0; i < g_dd[q].n && !hazard; i++) {
+                const dd_res *x = &g_dd[q].r[i];
+                if (!x->write) continue;
+                uint64_t xa = x->what == VKA_R_BUF ? x->addr : x->mem, xs = x->what == VKA_R_BUF ? x->size : x->bytes;
+                for (int t = 0; t < nr; t++) if (dd_overlap(xa, xs, ra[t], rs[t])) { hazard = 1; break; }
+            }
+    }
+    // The draw's walked bindings against each queued dispatch's set, both directions (read/write and write/read; read/read stays)
+    for (uint32_t m = g_wk.active_st; !hazard && m; m &= m - 1) {
+        int st = __builtin_ctz(m);
+        if (st == 1 && d->rast_discard) continue;
+        const vka_res *r = g_wk.r[st];
+        for (int i = 0; i < g_wk.n[st] && !hazard; i++) {
+            uint64_t da = 0, ds = 0; int32_t dtid = 0; int dwrite = dd_res_write(&r[i]);
+            switch (r[i].what) {
+            case VKA_R_NULL: case VKA_R_C1: case VKA_R_SUPPORT: case VKA_R_DRV: case VKA_R_SHARED_SPILL: continue;
+            case VKA_R_BUF: da = r[i].addr; ds = dd_buf_size(&r[i]); break;
+            case VKA_R_TEX: case VKA_R_IMG: case VKA_R_TBUF: {
+                if (!r[i].tid) continue;
+                dtid = r[i].tid;
+                vka_img *im = vka_tex_id_img(r[i].tid, g_cb);
+                if (!im) { hazard = 1; break; }
+                da = (uint64_t)(uintptr_t)im->mem; ds = im->bytes;
+                break; }
+            default: hazard = 1; break;   // raw global memory: any guest address
+            }
+            if (hazard) break;
+            for (int q = 0; q < g_dd_n && !hazard; q++)
+                for (int j = 0; j < g_dd[q].n; j++) {
+                    const dd_res *x = &g_dd[q].r[j];
+                    if (!x->write && !dwrite) continue;
+                    uint64_t xa = x->what == VKA_R_BUF ? x->addr : x->mem, xs = x->what == VKA_R_BUF ? x->size : x->bytes;
+                    if ((dtid && dtid == x->tid) || dd_overlap(xa, xs, da, ds)) { hazard = 1; break; }
+                }
+        }
+    }
+    if (hazard) dd_force(DD_READER);
+    else g_dd_crossed++;
+}
 
 // PEANUTS(upstream-candidate) begin: colour attachments written by shader imageStore (used with DONT_CARE store on TBDRs)
 static uint8_t draw_img_alias_colors(vka_shader *const sh[VKA_NSTAGE], const vka_dstate *d, vka_img *const catt[8], int n) {
@@ -3599,7 +3864,9 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (!(dw ? dw->ind : di->ind) && (dw ? dw->count : di->count) <= 0) return;   // PEANUTS: bounded draw ranges
     if (di && (unsigned)di->itype > NVN_INDEX_TYPE_UNSIGNED_INT) SKIP("unknown index type %d: skipped", di->itype);
-    if (RUN.open && RUN.fast && di && !dw && g_inst_on && inst_fast(d, rt, has_rt, sc, has_sc, di)) {   // DM_VK_INSTANCE: the run's next object, no walk
+    if (dd_pending() && ((dw && dw->prim == NVN_PRIM_MESH) || d->tf_on)) dd_force_reader();   // ramlan.11: a mesh draw (its look-ahead compute work and arena are outside the walk) or a transform-feedback capture flushes queued dispatches first
+    if (dd_pending() && RUN.open) inst_close();   // ramlan.11: no walkless instanced join while dispatches are queued (each draw is hazard-checked below)
+    if (RUN.open && RUN.fast && di && !dw && g_inst_on && !dd_pending() && inst_fast(d, rt, has_rt, sc, has_sc, di)) {   // DM_VK_INSTANCE: the run's next object, no walk
         if (VKA_ENV("DM_VK_SHADER_STATS", 0) && g_ss_last >= 0) { ss_ent *e = &g_ss[g_ss_last]; e->draws++; e->joined++; e->inst++; e->verts += di->count > 0 ? di->count : 0; ss_tick(); }
         return;
     }
@@ -3761,6 +4028,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // Choosing its class after make_images can bind a stale CPU image instead of the compute pass's GPU-written rows.
     // PEANUTS begin: BC alias writes a sampled texture needs are copied before the draw (PR #824)
     int images_pending = prep_draw_walk(d, sh, k.tex_u, k.tex_s);
+    dd_draw_check(d, sh, rt, has_rt, dw, di);   // ramlan.11: a draw that reads or writes a queued dispatch's set ends the pass first (flushing it, in guest order); others stay in the pass
     if (images_pending || vka_tex_bc_sync_any_pending()) {
         if (images_pending && make_sampled_images(sh, 1)) {   // (none without images_pending: make_images' test covers these bindings)
             if (R.on) vka_rp_end();   // sampled images that need first-use work are prepared outside the pass
@@ -3846,6 +4114,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     }
     if (depth_writes(d)) R.dwrote = 1;   // PEANUTS: (vka_dfeed_split)
     if (!R.swrite && (tfc || draw_writes(sh, d))) R.swrite = 1;   // (a game barrier in this pass from now on ends it: vka_rp_game_barrier)
+    if (tfc) R.tf = 1;   // ramlan.11: no dispatch deferral in a pass with a transform-feedback capture outstanding
     d->b.samples = R.samples;
     k.ncolor = (uint8_t)R.ncolor; k.samples = (uint8_t)R.samples; k.dfmt = R.df; k.sfmt = R.sf;   // PEANUTS: buffer-texture classes resolved before make_images (k and tex_masks moved above)
     if (g_fs_sub) { int rg = vka_shader_tex_range(g_fs_sub);   // a texture retype starts from the library's module, not the moved inputs: not drawn (the colour draw then tests LEQUAL)
@@ -3939,7 +4208,7 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
     // DM_VK_INSTANCE: a direct indexed draw of one instance with only vertex and pixel shaders, their base modules and no retyped inputs may join the open run (its
     // instanced pipeline stays bound) or start one (decided at the sets, below)
     VkBuffer i_ib = VK_NULL_HANDLE; VkDeviceSize i_io = 0; VkIndexType i_it = VK_INDEX_TYPE_UINT16;
-    int icand = g_inst_on && !mesh && di && !di->ind && !expand && di->instances <= 1 && d->b.base_instance == 0 && sh[1] && !sh[2] && !sh[3] && !sh[4] && !d->rast_discard && !tfc /* PEANUTS: a capture is drawn alone */
+    int icand = g_inst_on && !mesh && di && !di->ind && !expand && di->instances <= 1 && d->b.base_instance == 0 && sh[1] && !sh[2] && !sh[3] && !sh[4] && !d->rast_discard && !tfc && !dd_pending() /* PEANUTS: a capture is drawn alone; ramlan.11: no instanced run opens while dispatches are queued */
                 && V.vin_dyn && !VI.instance_stream && V.max_vin_bindings > INST_BIND && V.props.limits.maxVertexInputAttributes > INST_LOC   // PEANUTS: bounded draw ranges
                 && !(k.vin_u | k.vin_s) && k.fs_variant == DMSH_VK_MOD_BASE && lay.push && vka_enc_on() && inst_ib(di, &i_ib, &i_io, &i_it);
     int ijoin = icand && RUN.open && p == RUN.base.p && DY.valid && DY.pipe == RUN.ipipe && vka_enc_total() == RUN.mark && inst_same_draw(&RUN.base, i_ib, i_io, i_it, di, d);
@@ -4697,9 +4966,17 @@ int vka_dispatch_early_skip(vka_dstate *d) {
 void vka_dispatch(vka_dstate *d, const p_dispatch *dp) {
     if (!g_cb || !draws_on() || !statics()) { g_skipped++; return; }
     if (!d->inited) vka_dstate_reset(d);
+    // ramlan.11 DM_VK_DISPATCH_DEFER (default 0): queue the dispatch instead of ending the pass, when provably safe (dd_try_queue). A full queue
+    // or an ineligible dispatch ends the pass first, flushing anything queued ahead of it in guest order. Off: the old unconditional pass end
+    if (!g_dd_flushing && R.on && VKA_ENV("DM_VK_DISPATCH_DEFER", 0)) {
+        if (g_dd_n >= DD_MAX) dd_force(DD_FORCED);
+        else if (dd_try_queue(d, dp)) return;
+        else if (g_dd_n) dd_force(DD_FORCED);
+    }
     vka_rp_end();
     vka_shader *sh[VKA_NSTAGE] = {0}; unsigned bad = 0;
-    if (!resolve(d->cprog, 5, &sh[5], &bad)) SKIP("dispatch skipped: no shader library");
+    if (g_dd_preset) sh[5] = g_dd_preset;   // ramlan.11: a deferred dispatch runs the shader resolved when it was queued
+    else if (!resolve(d->cprog, 5, &sh[5], &bad)) SKIP("dispatch skipped: no shader library");
     if (bad) { g_skipped++; g_skip_dev[VKS_SHADER]++; return; }
     if (!sh[5]) SKIP("dispatch with no compute shader bound: skipped");
     if (VKA_ENV("DM_VK_SKIP_NDVE", 1) && vka_is_ndve_key(sh[5]->key)) {
