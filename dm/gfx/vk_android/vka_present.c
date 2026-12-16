@@ -790,21 +790,10 @@ static int swap_create(void) {
     uint32_t n = caps.minImageCount < 3 ? 3 : caps.minImageCount; if (caps.maxImageCount && n > caps.maxImageCount) n = caps.maxImageCount; if (n > MAXIMG) n = MAXIMG;
     VkCompositeAlphaFlagBitsKHR ca = caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR ? VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR :
                                      caps.supportedCompositeAlpha & VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR ? VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR : (VkCompositeAlphaFlagBitsKHR)(caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha);
-    // DM_VK_PRESENT_MAILBOX=1: mailbox present where the surface offers it, so a frame that misses a refresh
-    // slot is shown at the next one instead of queueing a whole extra period behind FIFO (the 60 Hz slot
-    // quantisation that pinned BOTW to ~15 fps on the Mali phone). FIFO stays the default and the fallback.
-    VkPresentModeKHR pmode = VK_PRESENT_MODE_FIFO_KHR;
-    if (VKA_ENV("DM_VK_PRESENT_MAILBOX", 0)) {
-        uint32_t nm = 0; vk.vkGetPhysicalDeviceSurfacePresentModesKHR(V.pd, g_surf, &nm, NULL);
-        VkPresentModeKHR modes[16]; if (nm > 16) nm = 16;
-        if (nm && !vk.vkGetPhysicalDeviceSurfacePresentModesKHR(V.pd, g_surf, &nm, modes))
-            for (uint32_t i = 0; i < nm; i++) if (modes[i] == VK_PRESENT_MODE_MAILBOX_KHR) pmode = VK_PRESENT_MODE_MAILBOX_KHR;
-        if (pmode == VK_PRESENT_MODE_FIFO_KHR) VLOG("DM_VK_PRESENT_MAILBOX=1 but no mailbox mode on this surface: FIFO");
-    }
     VkSwapchainKHR old = g_swap;
     VkSwapchainCreateInfoKHR ci = {VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR, .surface = g_surf, .minImageCount = n, .imageFormat = pick.format, .imageColorSpace = pick.colorSpace,
         .imageExtent = ext, .imageArrayLayers = 1, .imageUsage = usage, .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE,
-        .preTransform = pre, .compositeAlpha = ca, .presentMode = pmode, .clipped = VK_TRUE, .oldSwapchain = old};
+        .preTransform = pre, .compositeAlpha = ca, .presentMode = VK_PRESENT_MODE_FIFO_KHR, .clipped = VK_TRUE, .oldSwapchain = old};
     if (old) { vka_queue_idle(); }
     VkSwapchainKHR sw; r = vk.vkCreateSwapchainKHR(V.dev, &ci, NULL, &sw);
     if (old) {
@@ -827,8 +816,7 @@ static int swap_create(void) {
     if (V.display_timing && vk.vkGetRefreshCycleDurationGOOGLE) { VkRefreshCycleDurationGOOGLE rc; if (!vk.vkGetRefreshCycleDurationGOOGLE(V.dev, sw, &rc)) g_refresh_ns = rc.refreshDuration; }
     g_last_desired = 0; g_recreate = 0;
     g_refresh_n = 0;
-    VLOG("swapchain %ux%u, %u images, format %d, %s, transform %#x (surface %#x%s), refresh %.2f Hz%s", ext.width, ext.height, g_nimg, pick.format,
-         pmode == VK_PRESENT_MODE_MAILBOX_KHR ? "MAILBOX" : "FIFO", pre, caps.currentTransform,
+    VLOG("swapchain %ux%u, %u images, format %d, FIFO, transform %#x (surface %#x%s), refresh %.2f Hz%s", ext.width, ext.height, g_nimg, pick.format, pre, caps.currentTransform,
          rot_rotates(pre) ? ": pre-rotated" : rot_rotates(caps.currentTransform) ? ": the compositor rotates" : "", g_refresh_ns ? 1e9 / g_refresh_ns : 0.0,
          V.display_timing ? ", display timing" : "");
     return 1;
@@ -1063,6 +1051,7 @@ static int present_one(const pq_item *it) {
         int nxhost_fps_limit_get(void) __attribute__((weak));
         int lim = &nxhost_fps_limit_get ? nxhost_fps_limit_get() : 0;
         if (lim > 0 && vote_period < 1.0 / lim) vote_period = 1.0 / lim;
+        vote_period = vkpanel_cap_vote(vote_period, lim, g_refresh_ns);   // a cap the panel has no mode for: 120 Hz (vka_panel.h)
     }
     frame_rate(vote_period); refresh_poll();
     // PEANUTS end

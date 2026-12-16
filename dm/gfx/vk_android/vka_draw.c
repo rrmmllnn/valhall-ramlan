@@ -1454,6 +1454,7 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
         if (mi >= 0) { g_ubd_hit++; *bi = (VkDescriptorBufferInfo){UB.m_span[mi].buf, UB.m_span[mi].off, sz}; return 1; }
         vka_span s; if (!vka_scratch(sz, V.ub_align, &s)) return 0;
         g_ubd_bytes += sz;
+        int clean = 0;   // PEANUTS: DM_VK_UB_INC (vka_ub_defer.h vka_ub_memo_prev)
         int flushed_hit = UB.flushed_sub && (UB.flushed_pmask & vka_ub_pmask(addr, addr + sz));
         if (!nonupd && (!flushed_hit || !UB.sub_q_ovf)) {
             g_ubd_fast++;
@@ -1486,9 +1487,13 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
             else ub_apply(addr, s.ptr, (size_t)sz);
         } else {
             if (nonupd) g_ubd_slow_nu++; else g_ubd_slow_fl++;
-            if (!vka_tex_gw_read(addr, sz, s.ptr) && !cpu_read(addr, s.ptr, (size_t)sz)) memset(s.ptr, 0, (size_t)sz);
+            // PEANUTS: DM_VK_UB_INC (live, default 1): from the newest clean shadow of the same range in this pass, with the queue's updates over it (vka_ub_memo_prev), instead of
+            // guest memory with every pending write over it applied in order (vka_tex_gw_read walks the pending list)
+            int pi = VKA_ENV("DM_VK_UB_INC", 1) ? vka_ub_memo_prev(&UB.q, addr, sz, oth) : -1;
+            if (pi >= 0) { memcpy(s.ptr, UB.m_span[pi].ptr, (size_t)sz); ub_apply(addr, s.ptr, (size_t)sz); clean = 1; }
+            else { clean = vka_tex_gw_read(addr, sz, s.ptr); if (!clean && !cpu_read(addr, s.ptr, (size_t)sz)) memset(s.ptr, 0, (size_t)sz); }
         }
-        mi = vka_ub_memo_put(&UB.q, addr, sz, oth); UB.m_span[mi] = s;
+        mi = vka_ub_memo_put(&UB.q, addr, sz, oth); UB.m_span[mi] = s; UB.q.m[mi].clean = clean;
         *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz}; return 1;
     }
     if (run && !(o % V.ub_align) && !(addr % V.ub_align)) { *bi = (VkDescriptorBufferInfo){b, o, run}; return 1; }
@@ -2249,7 +2254,11 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                     if (!dup && ns < 64) { seen[ns].key = sh->key; seen[ns].addr = r[i].addr; seen[ns].size = r[i].size; seen[ns].binding = r[i].binding; ns++;
                     VRED("shader %016llx binding %u: storage buffer %#llx size %#llx is bound with %llu bytes only (the shader may read past them)", (unsigned long long)sh->key, r[i].binding, (unsigned long long)r[i].addr, (unsigned long long)r[i].size, (unsigned long long)bi->range); } }
                 if (ok && storage && (r[i].flags & DMSH_VK_BF_RW)) {   // the shader may store into it
-                    if (vka_tbuf_sb_tb(r[i].size, g_sb_gw)) vka_tex_gw_tbuf(r[i].addr, bi->range); else vka_tex_gw_opaque(r[i].addr, bi->range);
+                    // PEANUTS: DM_VK_SB_UNBOUNDED widens the Vulkan descriptor to the whole placed run for shader access; track writes over the declared size
+                    // (clamped to bi->range) so unrelated CPU-backed textures later in the pool are not re-uploaded every frame (igawa6#2614, #2703, #2715, #2808).
+                    // An unsized buffer (r[i].size == 0) still tracks the full bound range as an opaque write.
+                    uint64_t gw_bytes = r[i].size && r[i].size < bi->range ? r[i].size : bi->range;
+                    if (vka_tbuf_sb_tb(r[i].size, g_sb_gw)) vka_tex_gw_tbuf(r[i].addr, gw_bytes); else vka_tex_gw_opaque(r[i].addr, gw_bytes);
                 }
                 if (ok && storage) sb_peek_note(sh->key, st, &r[i]);
                 if (ok && !storage) ub_peek_note(sh->key, st, &r[i]);
@@ -3197,6 +3206,8 @@ static int ub_hazard(const vka_dstate *d, vka_shader *const sh[VKA_NSTAGE], int 
                     if (ub_overlaps(r[i].addr, sz)) {
                         int nonupd = vka_tex_gw_nonupd_may_hit(r[i].addr, sz);
                         uint64_t oth = nonupd ? vka_tex_gw_other() : 0;
+                        // PEANUTS: DM_VK_UB_INC: a clean shadow of this range made in the pass with no other write since says no pending opaque write or copy is over it
+                        if (VKA_ENV("DM_VK_UB_INC", 1) && vka_ub_memo_prev(&UB.q, r[i].addr, sz, oth) >= 0) continue;
                         if (vka_ub_memo_find(&UB.q, r[i].addr, sz, oth) < 0 && (nonupd || !vka_addr(r[i].addr, sz, NULL, NULL, NULL)) && !vka_tex_gw_read(r[i].addr, sz, NULL)) return 1;
                     }
                 }
@@ -3314,6 +3325,10 @@ static void vb_set(uint32_t slot, VkBuffer b, VkDeviceSize o, VkDeviceSize sz, u
     if (!*nn) *n0 = slot;
     rb[*nn] = b; ro[*nn] = o; rs[*nn] = sz; (*nn)++;
 }
+// The last whole translation of each vertex stream: a stream at the same address and size, under the same segment table and virtual-pool maps, is in the same buffer at the
+// same offset, and a whole run asks vka_gpu_addr_run for no placement or join, so its lookups are skipped. The generations are read before translating: a placement made
+// by the translation leaves a stale key. vin_bind runs on the replay thread only
+static struct { uint64_t addr, size; vka_gmem_gen_t gen; VkBuffer buf; VkDeviceSize off; } VRC[16];
 static void vin_bind(const vka_dstate *d) {
     if (!VB.valid) memset(&VB, 0, sizeof VB);
     // The vertex input state too only when it changed (it was set every draw: up to 65 descriptions copied into the encoder's ring and the driver), and again after
@@ -3324,10 +3339,13 @@ static void vin_bind(const vka_dstate *d) {
         VB.vin_stale = 0;
     }
     VkBuffer rb[33]; VkDeviceSize ro[33], rs[33]; uint32_t n0 = 0, nn = 0;
+    vka_gmem_gen_t vg = vka_gmem_gen();
     for (uint32_t st = 0; st < 16; st++) if (VI.used >> st & 1) {   // each stream at its address, as far as it is bound and placed
         VkBuffer b = g_zero.buf; VkDeviceSize o = g_zero.off, sz = 65536;
         uint64_t addr = d->vbuf[st].address, size = d->vbuf[st].size;
-        if (addr && size) { VkBuffer cb; VkDeviceSize co; uint64_t run = vka_gpu_addr_run(addr, size, &cb, &co);   // PEANUTS: a zero-size binding reads zeros (as Maxwell and nvn_mtl.m)
+        if (addr && size) { VkBuffer cb; VkDeviceSize co; uint64_t run;   // PEANUTS: a zero-size binding reads zeros (as Maxwell and nvn_mtl.m)
+                    if (VRC[st].addr == addr && VRC[st].size == size && vka_gmem_gen_eq(VRC[st].gen, vg)) { cb = VRC[st].buf; co = VRC[st].off; run = size; }
+                    else { run = vka_gpu_addr_run(addr, size, &cb, &co); VRC[st] = run == size ? (typeof(VRC[0])){addr, size, vg, cb, co} : (typeof(VRC[0])){0}; }
                     if (run) { b = cb; o = co; sz = run; } else { UNPLACED(UNP_VERTEX, addr); VRED_ONCE("vertex stream at %#llx is not in placed guest RAM: it reads zeros", (unsigned long long)addr); } }   // PEANUTS: counted
         vb_set(st, b, o, sz, &n0, &nn, rb, ro, rs);
     }
@@ -3993,6 +4011,20 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
         ind = 0;
     }
     if (!mesh && sh[1] && skip_fs(sh[1]->key)) { static _Atomic unsigned long long skn; if (atomic_fetch_add(&skn,1)%10000==0) VLOG("skip_fs: dropped %llu draws so far (last %016llx)", (unsigned long long)skn, (unsigned long long)sh[1]->key); g_skipped++; return; }
+    // ramlan.22 DM_VK_CULL22 bits (live): 1 = drop shadow-map draws (depth-only into a square POT target >=512: BOTW cascades; shadows gone),
+    // 2 = drop tiny draws (<=12 indices/vertices, 1 instance, direct), 4 = drop draws into colour targets <=256x144 (bloom tail/VFX)
+    { int c22 = VKA_ENV("DM_VK_CULL22", 0);
+      if (c22 && !mesh && has_rt && rt) {
+        static _Atomic unsigned long long nsh, nti, nsm;
+        int drop = 0; _Atomic unsigned long long *ctr = NULL;
+        if ((c22 & 1) && rt->n == 0 && rt->depth && d->ds.dw) { uint32_t w = rt->depth->d.width;
+            if (w >= 512 && w == rt->depth->d.height && !(w & (w - 1))) { drop = 1; ctr = &nsh; } }
+        if (!drop && (c22 & 4) && rt->n > 0 && rt->color[0] && rt->color[0]->d.width <= 256 && rt->color[0]->d.height <= 144) { drop = 1; ctr = &nsm; }
+        if (!drop && (c22 & 2) && !ind && inst <= 1) { int32_t c = dw ? dw->count : di->count; if (c > 0 && c <= 12) { drop = 1; ctr = &nti; } }
+        if (drop) { unsigned long long n = atomic_fetch_add(ctr, 1) + 1;
+            if (n % 20000 == 0) VLOG("cull22: shadow %llu tiny %llu small-target %llu dropped", (unsigned long long)nsh, (unsigned long long)nti, (unsigned long long)nsm);
+            g_skipped++; return; }
+      } }
     if (bisect_drop(sh)) { g_skipped++; return; }
     if (!mesh && VKA_ENV("DM_VK_SHADER_STATS", 0)) {
         int slot = ss_slot(sh[0]->key, sh[1] ? sh[1]->key : 1, sh[2] ? sh[2]->key : 0); g_ss_last = slot;
