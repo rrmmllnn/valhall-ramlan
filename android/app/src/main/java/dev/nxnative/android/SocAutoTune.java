@@ -344,11 +344,13 @@ public final class SocAutoTune {
             // descriptor writes (~4500 sets/frame); GPU_FLOOR_PERIOD unclamps ADPF
             // target from 33.3ms so clocks can rise. FS_RELAXED stays 0 (glitch suspect).
             lines.add("DM_VK_CHUNK_PASS=0"); // ramlan.31 BIG: upstream default on Mali TBDR is 0 (vka_exec.c chunk_check); forcing 500 split the MRT G-buffer pass every 500 draws, each split = store+load ALL attachments (~29.5MB at 720p) on the tiler. Arm best practice: append to existing pass, load/store only when needed. .27 glitch suspects were CLASSIC_RP/DLOOP/LOAD_DC2/AFBC3/QUAD (all reverted .28), not this. env.txt=500 reverts
-            lines.add("DM_VK_WORKER_FRAMES=3"); // ramlan.34 BIG sync: FPS locked ~13-14 in EVERY area = serial chain, not scene. Game only 2 presents ahead of replay worker + present thread CPU-waits GPU fence each frame (prewait) serialised recording/GPU/present. 3 ahead deepens overlap; ZeroFG FORCE (.30) already defeats pacer burst veto that killed FG at 3 in .29. env.txt=2 reverts
-            lines.add("DM_VK_PRESENT_PREWAIT=0"); // ramlan.34: present thread no longer CPU-waits the game fence before submitting its copy; the copy still waits the timeline in-queue, order unchanged. env.txt=1 reverts if black bands
-            lines.add("DM_VK_PRESENT_TL_NO_PREWAIT=1"); // ramlan.34: host-signalled timeline, no prewait default
-            lines.add("DM_LSFG_GEN_PREWAIT=0"); // ramlan.34: generated-frame copy also submitted without CPU fence wait
-            lines.add("DM_VK_PUSH_DELTA=1");
+            lines.add("DM_VK_WORKER_FRAMES=2"); // ramlan.35 REVERT .34: character+grass glitch on user test (16->32, no FPS gain); back to clean .32 sync depth
+            lines.add("DM_VK_PRESENT_PREWAIT=1"); // ramlan.35 REVERT .34 glitch: present thread CPU-waits game fence again (clean .32 behaviour)
+            lines.add("DM_VK_PRESENT_TL_NO_PREWAIT=0"); // ramlan.35 REVERT .34 glitch
+            lines.add("DM_LSFG_GEN_PREWAIT=1"); // ramlan.35 REVERT .34 glitch: generated-frame copy carries fence again
+            lines.add("DM_VK_PUSH_DELTA=1"); // ramlan.35: delta push already on Mali via env (code default is Turnip/Qualcomm only); verified in user .34 log
+            lines.add("DM_VK_DESC_TMPL=1"); // ramlan.35 recording stack: 4-way drv/support memos + 8-entry layout memo (1-slot thrash on A-B-A materials forced fresh spans + delta re-push); env.txt=0 reverts
+            lines.add("DM_VK_UB_PARTIAL=1"); // ramlan.35 recording stack: pending-snap shadow copy (first sighting copies once, not twice; 64-slot hash) + 256-slot LRU shadow memo in code; env.txt=0 reverts snap
             lines.add("DM_VK_GPU_FLOOR_PERIOD=8.3"); // ramlan.32: ADPF span target 8.3ms asks governor for top GPU clock (was 16.7); thermal guard still applies. env.txt=16.7 reverts if heat/throttle
             // ramlan.32: explicit-on pass/barrier/attachment levers (upstream defaults,
             // pinned so no profile/remote rule can silently turn them off; log proves):
@@ -367,7 +369,7 @@ public final class SocAutoTune {
             // own env gate so a broken-looking one can be switched off alone in env.txt (user lines
             // win over these; applyEnv also drops any key an earlier line already set, so each key
             // below is written once here and nowhere earlier with a different value).
-            lines.add("DM_VK_VRS=2"); // ramlan.33 VRS: VK_KHR_fragment_shading_rate per-draw 2x2 on heavy passes (G-buffer/fullscreen), alpha-test/UI/shadow stay 1x1; Arm best practice up to 2x2 on this Mali gen. env.txt=1 (2x1) or =0 reverts if shimmer/blocky
+            lines.add("DM_VK_VRS=0"); // ramlan.35: VRS ext not on MaliSX2 0.7.1 device (user .34 log), dead code path off
             lines.add("DM_VK_FS_RELAXED=2");        // ramlan.31 BIG: fp16 fragment arithmetic + Inputs/samples (Maxwell original was fp16, translator dropped it); mode1 clean in ramlan.21, mode2 is the bigger cut. env.txt=1 or 0 reverts if banding/shimmer
             lines.add("DM_VK_POOL_FB=0");           // restore early-ZS on alpha-test grass; =1 back if pool textures go missing
             lines.add("DM_VK_INSTANCE=1");          // instanced vegetation runs; Game settings toggle writes the same key first when on

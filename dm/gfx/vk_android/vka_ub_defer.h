@@ -15,15 +15,15 @@ typedef struct {
 // PEANUTS: deferred uniform updates keep several shadows (vka_ub_defer.h)
 // Shadows already built for a uniform buffer binding (vka_draw.c ubo_desc keeps the scratch span of memo slot i in its own array): a slot stays good while no changed update
 // since it was made touched its range (the update log) and no other write to guest memory was recorded (the caller's `other` count)
-enum { VKA_UBM_N = 64, VKA_UBM_BUCKETS = 128, VKA_UBL_N = 512 };
+enum { VKA_UBM_N = 256, VKA_UBM_BUCKETS = 512, VKA_UBL_N = 512 };   // ramlan.35: 64 round-robin slots thrashed when a pass binds >64 distinct (addr,size) shadows; retention costs no new memory (scratch already in the submission arena)
 typedef struct {
     int n;
     uint64_t lo, hi, pmask;
     // PEANUTS: deferred uniform updates keep several shadows (vka_ub_defer.h)
     uint64_t seq;                                         // changed updates so far (never reset): the update log's clock
     struct { uint64_t lo, hi; } log[VKA_UBL_N];           // update number s (1 based) is log[s % VKA_UBL_N]
-    struct { uint64_t addr, size, seq, other; int valid, clean; } m[VKA_UBM_N];   // PEANUTS: clean: the shadow was read with every pending write known (vka_ub_memo_prev)
-    int m_next;
+    struct { uint64_t addr, size, seq, other, tick; int valid, clean; } m[VKA_UBM_N];   // PEANUTS: clean: the shadow was read with every pending write known (vka_ub_memo_prev); ramlan.35: tick = last access (LRU eviction)
+    int m_next; uint64_t m_tick;   // ramlan.35: LRU clock
     uint8_t m_head[VKA_UBM_BUCKETS], m_link[VKA_UBM_N], m_bkt[VKA_UBM_N];
     vka_ub_ent e[VKA_UB_MAX];
 } vka_ub_q;
@@ -73,6 +73,7 @@ static inline int vka_ub_memo_find(vka_ub_q *q, uint64_t addr, uint64_t size, ui
         int i = (int)e - 1;
         if (q->m[i].valid && q->m[i].addr == addr && q->m[i].size == size && q->m[i].other == other && !vka_ub_touched_since(q, q->m[i].seq, addr, size)) {
             q->m[i].seq = q->seq;
+            q->m[i].tick = ++q->m_tick;   // ramlan.35: a hit makes the slot hot (was: blind round-robin evicted hot slots)
             return i;
         }
     }
@@ -81,7 +82,9 @@ static inline int vka_ub_memo_find(vka_ub_q *q, uint64_t addr, uint64_t size, ui
 
 // A slot for a shadow made now (the oldest one's), already marked current
 static inline int vka_ub_memo_put(vka_ub_q *q, uint64_t addr, uint64_t size, uint64_t other) {
+    // ramlan.35: evict the least recently used slot (scan only on put; cheap next to the shadow memcpy it protects). m_next kept as the tie-break start.
     int i = q->m_next;
+    for (int k = 0; k < VKA_UBM_N; k++) { int j = (q->m_next + k) % VKA_UBM_N; if (!q->m[j].valid) { i = j; break; } if (q->m[j].tick < q->m[i].tick) i = j; }
     q->m_next = (i + 1) % VKA_UBM_N;
     if (q->m[i].valid) {
         uint8_t *pp = &q->m_head[q->m_bkt[i]];
@@ -90,7 +93,7 @@ static inline int vka_ub_memo_put(vka_ub_q *q, uint64_t addr, uint64_t size, uin
         if (*pp == tag) *pp = q->m_link[i];
     }
     uint8_t b = vka_ub_mbkt(addr, size);
-    q->m[i].addr = addr; q->m[i].size = size; q->m[i].seq = q->seq; q->m[i].other = other; q->m[i].valid = 1; q->m[i].clean = 0;
+    q->m[i].addr = addr; q->m[i].size = size; q->m[i].seq = q->seq; q->m[i].other = other; q->m[i].valid = 1; q->m[i].clean = 0; q->m[i].tick = ++q->m_tick;   // ramlan.35
     q->m_bkt[i] = b;
     q->m_link[i] = q->m_head[b];
     q->m_head[b] = (uint8_t)(i + 1);

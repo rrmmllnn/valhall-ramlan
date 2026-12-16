@@ -313,7 +313,7 @@ int vka_ub_cross_pass(void) {
 // pass for each update split Splatoon Raiders' 6400x6400 ink-map occlusion-query pass 150-1,550 times a frame (7 inline updates per query). While R.on is open, the updates are
 // recorded in g_gw at once (vka_tex_gw_update) and coalesced here: draws in the pass whose uniform buffers overlap UB bind a scratch shadow reconstructed by vka_tex_gw_read, a
 // draw whose non-UBO buffers overlap UB (or whose UBO has an uncompleted opaque GPU write) ends the pass first (ub_hazard), and vka_rp_end flushes UB to placed guest RAM
-enum { UB_SNAP_N = 16 };
+enum { UB_SNAP_N = 64 };   // ramlan.35: direct-mapped by addr hash under DM_VK_UB_PARTIAL (was 16 linear round-robin: thrash past 16 addrs)
 static struct {
     int flushed_sub, sub_q_ovf, snap_n, snap_next;
     uint64_t flushed_pmask;
@@ -321,9 +321,9 @@ static struct {
     struct { uint64_t addr, sz; uint8_t *buf; } snap[UB_SNAP_N];
     vka_ub_q q, sub_q;   // PEANUTS: coalesced inline uniform buffer updates (pass + full submission)
 } UB;
-static uint64_t g_ubd_calls, g_ubd_ovl, g_ubd_hit, g_ubd_fast, g_ubd_slow_fl, g_ubd_slow_nu, g_ubd_snap_hit, g_ubd_snap_miss, g_ubd_bytes;
+static uint64_t g_ubd_calls, g_ubd_ovl, g_ubd_hit, g_ubd_fast, g_ubd_slow_fl, g_ubd_slow_nu, g_ubd_snap_hit, g_ubd_snap_miss, g_ubd_bytes, g_ubd_snap_pend;   // ramlan.35: snap_pend = first sightings that saved the second memcpy
 static struct { const vka_dstate *d; uint64_t s_vbuf, ub_seq; int ub_n, hit; } g_ub_vb;
-void ub_sub_begin(void) { UB.flushed_sub = 0; UB.flushed_pmask = 0; UB.sub_q_ovf = 0; UB.snap_n = 0; UB.snap_next = 0; vka_ub_reset(&UB.sub_q); g_ub_vb.d = NULL; }
+void ub_sub_begin(void) { UB.flushed_sub = 0; UB.flushed_pmask = 0; UB.sub_q_ovf = 0; UB.snap_n = 0; UB.snap_next = 0; for (int k = 0; k < UB_SNAP_N; k++) { UB.snap[k].addr = 0; UB.snap[k].sz = 0; } vka_ub_reset(&UB.sub_q); g_ub_vb.d = NULL; }   // ramlan.35: snap contents die with the submission (bufs kept)
 static int ub_overlaps(uint64_t addr, uint64_t size) { return vka_ub_overlaps(&UB.q, addr, size); }   // PEANUTS
 static void ub_apply(uint64_t addr, void *out, size_t size) { vka_ub_apply(&UB.q, addr, out, size); }   // PEANUTS
 static void ub_flush(void) {
@@ -1458,7 +1458,31 @@ static int ubo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
         int flushed_hit = UB.flushed_sub && (UB.flushed_pmask & vka_ub_pmask(addr, addr + sz));
         if (!nonupd && (!flushed_hit || !UB.sub_q_ovf)) {
             g_ubd_fast++;
-            if (run >= sz && sz <= 65536) {
+            if (run >= sz && sz <= 65536 && VKA_ENV("DM_VK_UB_PARTIAL", 0)) {
+                // ramlan.35 DM_VK_UB_PARTIAL: pending-snap. The old snap copied guest->snap AND snap->scratch on every miss (2x bytes), and a hit copied the same
+                // bytes guest->scratch would have: for a stream of unique addrs (BOTW per-object ring UBOs) the snap was pure overhead. First sighting of an addr
+                // now only records it (pending, no allocation) and copies guest->scratch once; the snap fills on the second sighting, then hits as before.
+                // Same assumption the snap already made (guest base stable while updates are deferred; ub_apply/sub_q overlay the rest), and the fill reads
+                // guest fresher than the old first-sighting fill did. Direct-mapped hash: no linear scan, no round-robin thrash past 16 addrs.
+                int si = (int)(((addr >> 4) ^ (addr >> 11)) & (UB_SNAP_N - 1));
+                if (UB.snap[si].addr == addr && UB.snap[si].buf && UB.snap[si].sz >= sz) {
+                    g_ubd_snap_hit++;
+                    memcpy(s.ptr, UB.snap[si].buf, (size_t)sz);
+                } else if (UB.snap[si].addr == addr && !UB.snap[si].buf) {
+                    g_ubd_snap_miss++;
+                    UB.snap[si].buf = malloc(65536);
+                    if (UB.snap[si].buf) {
+                        UB.snap[si].sz = sz;
+                        memcpy(UB.snap[si].buf, (const void *)(uintptr_t)addr, (size_t)sz);
+                        memcpy(s.ptr, UB.snap[si].buf, (size_t)sz);
+                    } else { UB.snap[si].addr = 0; UB.snap[si].sz = 0; memcpy(s.ptr, (const void *)(uintptr_t)addr, (size_t)sz); }
+                } else {
+                    g_ubd_snap_pend++;
+                    if (UB.snap[si].buf) { /* another addr's filled snap: keep it, just copy direct */ }
+                    else { UB.snap[si].addr = addr; UB.snap[si].sz = 0; }   // pending: buf stays NULL until the second sighting
+                    memcpy(s.ptr, (const void *)(uintptr_t)addr, (size_t)sz);
+                }
+            } else if (run >= sz && sz <= 65536) {
                 int si = -1, hit_s = 0;
                 for (int k = 0; k < UB.snap_n; k++) if (UB.snap[k].addr == addr) {
                     si = k;
@@ -1793,19 +1817,28 @@ static int ssbo_desc(uint64_t addr, uint64_t size, VkDescriptorBufferInfo *bi) {
 // Graphics stages only: an indirect dispatch's counts are copied into its c0 by the GPU (vka_dispatch). A span lives until the submission's fence (vka_scratch_retire at
 // its commit), so the memo is forgotten at each submission's start (vka_draw_sub_begin)
 typedef struct { VkBuffer buf; VkDeviceSize off; } c0_at;
-static struct { int valid; vka_span s; uint64_t k[3]; uint8_t b[DMSH_DRV_SIZE]; } g_dm[VKA_NSTAGE][3];   // k: what the bytes were filled from (drv_key)
+// ramlan.35 DM_VK_DESC_TMPL: the 1-slot memos below thrash when materials alternate A-B-A-B (BOTW terrain/grass/character): each miss fills a fresh scratch span, so the
+// descriptor word changes and push_same's delta must re-push it even though the bytes are identical. 4 ways per memo keep the span (and the word) stable across the
+// alternation. Gate off = exactly the old 1-slot behaviour (way 0 only). Spans still die with the submission (drv_memo_reset), so no stale-span risk is added.
+enum { DM_WAYS = 4 };
+static struct { int valid; vka_span s; uint64_t k[5]; uint8_t b[DMSH_DRV_SIZE]; } g_dm[VKA_NSTAGE][3][DM_WAYS];   // k: what the bytes were filled from (drv_key)
+static uint8_t g_dm_rr[VKA_NSTAGE][3]; static int g_tmpl_on; static uint64_t g_tmpl_hit;   // ramlan.35: round-robin victim, gate (read per submission), hits past way 0
 static struct { int valid; vka_gmem_gen_t gen; vka_span s; } g_gm;   // PEANUTS: segment + sparse pair gen
-static struct { int valid; uint32_t ref; vka_span s; } g_sm_ref;   // the support buffer with the alpha test's reference (stage_writes)
-static struct { int valid, alpha; uint32_t ref; float rs0, v; vka_span s; } g_sm_rs;   // PEANUTS: the support buffer with the resolution scale in it (rs_support), kept as g_sm_ref is
+static struct { int valid; uint32_t ref; vka_span s; } g_sm_ref[DM_WAYS];   // the support buffer with the alpha test's reference (stage_writes); ramlan.35: 4 ways
+static struct { int valid, alpha; uint32_t ref; float rs0, v; vka_span s; } g_sm_rs[DM_WAYS];   // PEANUTS: the support buffer with the resolution scale in it (rs_support), kept as g_sm_ref is; ramlan.35: 4 ways
+static uint8_t g_sm_rr[2];   // ramlan.35: victims for g_sm_ref / g_sm_rs
 static int g_drv_memo = 1, g_drv_stamp = 1; static uint64_t g_dm_hit, g_dm_miss, g_dm_stamp;
-static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) g_dm[st][b].valid = 0; g_gm.valid = 0; g_sm_ref.valid = 0; g_sm_rs.valid = 0; /* PEANUTS: g_sm_rs */ g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1); }
+static void drv_memo_reset(void) { for (int st = 0; st < VKA_NSTAGE; st++) for (int b = 0; b < 3; b++) { for (int w = 0; w < DM_WAYS; w++) g_dm[st][b][w].valid = 0; g_dm_rr[st][b] = 0; } g_gm.valid = 0; for (int w = 0; w < DM_WAYS; w++) { g_sm_ref[w].valid = 0; g_sm_rs[w].valid = 0; } g_sm_rr[0] = g_sm_rr[1] = 0; g_drv_memo = VKA_ENV("DM_VK_DRV_MEMO", 1); g_drv_stamp = VKA_ENV("DM_VK_DRV_STAMP", 1); g_tmpl_on = VKA_ENV("DM_VK_DESC_TMPL", 0) != 0; }   // ramlan.35
 // What a graphics stage's segment is filled from (vka_bind.c vka_drv_fill), as stamps and values: c0 from the stage's storage buffers, the base instance and the sample
 // PEANUTS(upstream-candidate): count; c2 from the stage's raw texture, sampler and image handles; the push bank from the pushed constants. The same
 // key as the memo's: the same bytes, so the draw binds the memo's span without filling the segment and comparing it (DM_VK_DRV_STAMP, live from the next submission,
 // default 1; 0: filled and compared every draw, as before). A c2 fill and compare is ~0.3 us a stage on the Mac (its 2.5 KB, 300 handle words)
-static void drv_key(const vka_dstate *d, int st, int bi_, int pool, uint64_t k[3]) {
+static void drv_key(const vka_dstate *d, int st, int bi_, int pool, uint64_t k[5]) {
+    k[3] = k[4] = 0;
     if (bi_ == 0) { k[0] = d->s_ssbo[st]; k[1] = d->b.base_instance; k[2] = d->b.samples; }
-    else if (bi_ == 1) { k[0] = d->s_tex[st]; k[1] = (uint64_t)(pool & VKA_POOL_DYN); k[2] = 0; }   // PEANUTS: pool bits (vka_bind.h)
+    // ramlan.35: c2's fill also reads the selected pools' bases/first IDs (vka_c2_handle), which the old key omitted: two draws with equal stamps but different pools
+    // could stamp-hit the wrong segment. Keying them is strictly safer than the status quo.
+    else if (bi_ == 1) { k[0] = d->s_tex[st]; k[1] = (uint64_t)(pool & VKA_POOL_DYN); k[2] = 0; k[3] = (uint64_t)(uint32_t)d->b.tex_base | (uint64_t)(uint32_t)d->b.samp_base << 32; k[4] = (uint64_t)(uint32_t)d->b.tex_first | (uint64_t)(uint32_t)d->b.samp_first << 32; }   // PEANUTS: pool bits (vka_bind.h)
     else { k[0] = d->s_push; k[1] = k[2] = 0; }
 }
 static int drv_seg(const vka_dstate *d, int st, int bank, int pool, VkDescriptorBufferInfo *bi, c0_at *c0) {
@@ -1815,12 +1848,15 @@ static int drv_seg(const vka_dstate *d, int st, int bank, int pool, VkDescriptor
     int bi_ = bank == 0 ? 0 : bank == 2 ? 1 : bank == DMSH_PUSH_BANK ? 2 : -1;
     if (g_drv_memo && bi_ >= 0 && st != 5 && sz <= DMSH_DRV_SIZE) {
         static uint8_t tmp[DMSH_DRV_SIZE];
-        typeof(g_dm[0][0]) *m = &g_dm[st][bi_];
-        uint64_t key[3]; drv_key(d, st, bi_, pool, key);
-        if (g_drv_stamp && m->valid && !memcmp(m->k, key, sizeof key)) { g_dm_hit++; g_dm_stamp++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
+        int ways = g_tmpl_on ? DM_WAYS : 1;   // ramlan.35 DM_VK_DESC_TMPL
+        uint64_t key[5]; drv_key(d, st, bi_, pool, key);
+        if (g_drv_stamp) for (int w = 0; w < ways; w++) { typeof(g_dm[0][0][0]) *m = &g_dm[st][bi_][w];
+            if (m->valid && !memcmp(m->k, key, sizeof key)) { g_dm_hit++; g_dm_stamp++; if (w) g_tmpl_hit++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; } }
         vka_drv_fill(&d->b, st, bank, pool, tmp);
-        if (m->valid && !memcmp(m->b, tmp, sz)) { memcpy(m->k, key, sizeof key); g_dm_hit++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; }
+        for (int w = 0; w < ways; w++) { typeof(g_dm[0][0][0]) *m = &g_dm[st][bi_][w];
+            if (m->valid && !memcmp(m->b, tmp, sz)) { memcpy(m->k, key, sizeof key); g_dm_hit++; if (w) g_tmpl_hit++; *bi = (VkDescriptorBufferInfo){m->s.buf, m->s.off, sz}; return 1; } }
         if (!vka_scratch(sz, V.ub_align, &s)) return 0;
+        typeof(g_dm[0][0][0]) *m = &g_dm[st][bi_][ways > 1 ? g_dm_rr[st][bi_]++ % DM_WAYS : 0];
         memcpy(s.ptr, tmp, sz); memcpy(m->b, tmp, sz); memcpy(m->k, key, sizeof key); m->s = s; m->valid = 1; g_dm_miss++;
         *bi = (VkDescriptorBufferInfo){s.buf, s.off, sz};
         return 1;
@@ -2194,12 +2230,12 @@ static int rs_support(const vka_dstate *d, int st, const vka_shader *sh, VkDescr
     if (rs0 == 1.0f && !v) return 0;
     int alpha = st == 1 && (sh->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS; uint32_t ref = 0;
     if (alpha) memcpy(&ref, &d->alpha_ref, 4);   // word 0: the alpha test's reference, as below
-    if (g_drv_memo && g_sm_rs.valid && g_sm_rs.alpha == alpha && g_sm_rs.ref == ref && g_sm_rs.rs0 == rs0 && g_sm_rs.v == v) { *bi = (VkDescriptorBufferInfo){g_sm_rs.s.buf, g_sm_rs.s.off, VKA_SUPPORT_SIZE}; return 1; }
+    if (g_drv_memo) for (int w = 0, ways = g_tmpl_on ? DM_WAYS : 1; w < ways; w++) if (g_sm_rs[w].valid && g_sm_rs[w].alpha == alpha && g_sm_rs[w].ref == ref && g_sm_rs[w].rs0 == rs0 && g_sm_rs[w].v == v) { if (w) g_tmpl_hit++; *bi = (VkDescriptorBufferInfo){g_sm_rs[w].s.buf, g_sm_rs[w].s.off, VKA_SUPPORT_SIZE}; return 1; }   // ramlan.35
     vka_span s; if (!vka_scratch(VKA_SUPPORT_SIZE, V.ub_align, &s)) return 0;
     memcpy(s.ptr, g_support.ptr, VKA_SUPPORT_SIZE); if (alpha) memcpy(s.ptr, &ref, 4);
     memcpy(s.ptr + 192, &rs0, 4);
     if (v != 0) for (int i = 1; i < 73; i++) memcpy(s.ptr + 192 + 16 * i, &v, 4);
-    g_sm_rs.valid = 1; g_sm_rs.alpha = alpha; g_sm_rs.ref = ref; g_sm_rs.rs0 = rs0; g_sm_rs.v = v; g_sm_rs.s = s;
+    { int w = g_tmpl_on ? g_sm_rr[1]++ % DM_WAYS : 0; g_sm_rs[w].valid = 1; g_sm_rs[w].alpha = alpha; g_sm_rs[w].ref = ref; g_sm_rs[w].rs0 = rs0; g_sm_rs[w].v = v; g_sm_rs[w].s = s; }   // ramlan.35
     *bi = (VkDescriptorBufferInfo){s.buf, s.off, VKA_SUPPORT_SIZE};
     return 1;
 }
@@ -2269,10 +2305,12 @@ static int stage_writes(const vka_dstate *d, int st, const vka_shader *sh, const
                 if (vka_rs_on() && rs_support(d, st, sh, bi)) break;   // PEANUTS: with the resolution scale in it (above)
                 if (st == 1 && (sh->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS) {   // word 0: the alpha test's reference
                     vka_span s;
-                    if (g_drv_memo && g_sm_ref.valid && !memcmp(&g_sm_ref.ref, &d->alpha_ref, 4)) s = g_sm_ref.s;   // the same reference as the last alpha-tested draw: its copy (DM_VK_DRV_MEMO)
+                    int sm_hit = -1;   // ramlan.35 DM_VK_DESC_TMPL: 4 ways, gate off = way 0 only (old behaviour)
+                    if (g_drv_memo) for (int w = 0, ways = g_tmpl_on ? DM_WAYS : 1; w < ways; w++) if (g_sm_ref[w].valid && !memcmp(&g_sm_ref[w].ref, &d->alpha_ref, 4)) { sm_hit = w; break; }
+                    if (sm_hit >= 0) { if (sm_hit) g_tmpl_hit++; s = g_sm_ref[sm_hit].s; }   // the same reference as an earlier alpha-tested draw: its copy (DM_VK_DRV_MEMO)
                     else { if (!vka_scratch(VKA_SUPPORT_SIZE, V.ub_align, &s)) return 0;
                            memcpy(s.ptr, g_support.ptr, VKA_SUPPORT_SIZE); memcpy(s.ptr, &d->alpha_ref, 4);
-                           g_sm_ref.valid = 1; memcpy(&g_sm_ref.ref, &d->alpha_ref, 4); g_sm_ref.s = s; }
+                           int w = g_tmpl_on ? g_sm_rr[0]++ % DM_WAYS : 0; g_sm_ref[w].valid = 1; memcpy(&g_sm_ref[w].ref, &d->alpha_ref, 4); g_sm_ref[w].s = s; }
                     *bi = (VkDescriptorBufferInfo){s.buf, s.off, VKA_SUPPORT_SIZE};
                 } else *bi = (VkDescriptorBufferInfo){g_support.buf, g_support.off, VKA_SUPPORT_SIZE};
                 break;
@@ -2495,6 +2533,7 @@ void vka_drv_memo_stats(char *b, size_t n) {
         VLOG("mali_load_dc: passes %llu, atts %llu (rej: disc=%llu vp=%llu sc=%llu ds=%llu misc=%llu att=%llu [clr=%llu bld=%llu fout=%llu mask=%llu ext=%llu])",
              (unsigned long long)dlp, (unsigned long long)dla, (unsigned long long)rdi, (unsigned long long)rvp, (unsigned long long)rsc_, (unsigned long long)rds, (unsigned long long)rmi, (unsigned long long)rat,
              (unsigned long long)rclr, (unsigned long long)rbld, (unsigned long long)rfout, (unsigned long long)rmask, (unsigned long long)rext);
+    { static uint64_t th0, sp0; if (g_tmpl_hit != th0 || g_ubd_snap_pend != sp0) { VLOG("desc_tmpl: %llu memo hits past way 0, ub_partial: %llu snap first-sightings (one memcpy saved each) since the last line (DM_VK_DESC_TMPL=0 / DM_VK_UB_PARTIAL=0 disable)", (unsigned long long)(g_tmpl_hit - th0), (unsigned long long)(g_ubd_snap_pend - sp0)); th0 = g_tmpl_hit; sp0 = g_ubd_snap_pend; } }   // ramlan.35
     uint64_t h = g_dm_hit - h0, m = g_dm_miss - m0, sk = g_pd_skip_all - s0, pu = g_pd_push_all - p0;
     h0 = g_dm_hit; m0 = g_dm_miss; s0 = g_pd_skip_all; p0 = g_pd_push_all;
     if (!h && !m && !sk && !pu) { if (n) b[0] = 0; return; }
@@ -4046,10 +4085,14 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
 
     PT(1);
     // The last draw's shaders' layout (layouts live as long as the device): the layout table's lock and hash a draw
-    static vka_shader *lsh[VKA_NSTAGE]; static vka_layout llay; static int lok;
-    vka_layout lay;
-    if (lok && !memcmp(lsh, sh, sizeof lsh)) lay = llay;
-    else { lok = 0; if (!vka_layout_of(sh, 0, &lay)) SKIP("draw skipped: no pipeline layout"); memcpy(lsh, sh, sizeof lsh); llay = lay; lok = 1; }
+    // ramlan.35 DM_VK_DESC_TMPL: 8-entry layout memo (shader tuples alternate with materials; 1 slot paid vka_layout_of's lock+hash on every switch).
+    // Layouts live as long as the device, so entries never go stale. Gate off = way 0 only, the old behaviour.
+    static vka_shader *lsh[8][VKA_NSTAGE]; static vka_layout llay[8]; static uint8_t lok[8], lrr;
+    vka_layout lay; int lhit = -1;
+    for (int w = 0, ways = g_tmpl_on ? 8 : 1; w < ways; w++) if (lok[w] && !memcmp(lsh[w], sh, sizeof lsh[w])) { lhit = w; break; }
+    if (lhit >= 0) { if (lhit) g_tmpl_hit++; lay = llay[lhit]; }
+    else { if (!vka_layout_of(sh, 0, &lay)) SKIP("draw skipped: no pipeline layout");
+           int w = g_tmpl_on ? lrr++ % 8 : 0; memcpy(lsh[w], sh, sizeof lsh[w]); llay[w] = lay; lok[w] = 1; }
     // Images first used by this draw are made (cleared or uploaded) outside the render pass, then the pass opens over the bound targets
     PT(2);
     walk_all(d, sh);
