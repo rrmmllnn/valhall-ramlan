@@ -480,11 +480,13 @@ int vka_lfg_frame(uint64_t serial, const int *crop, double period, uint64_t fenc
     // generation there: native pacing, freed GPU lets the real rate recover. ramlan.4 adds
     // hysteresis + dwell: ramlan.3's single 55 ms threshold toggled pause/generate nearly
     // every frame around 53-57 ms, which read as judder. Now pause only after 8 straight
-    // frames over DM_LEMONFG_MAX_INTERVAL_MS (default 60) and resume only after 12 straight
-    // frames under DM_LEMONFG_RESUME_INTERVAL_MS (default 48); between the thresholds the
-    // state holds. MAX 0 disables the pause entirely.
-    int max_ms = env_int("DM_LEMONFG_MAX_INTERVAL_MS", 60);
-    int resume_ms = env_int("DM_LEMONFG_RESUME_INTERVAL_MS", 48);
+    // frames over DM_LEMONFG_MAX_INTERVAL_MS (default 50) and resume only after 12 straight
+    // frames under DM_LEMONFG_RESUME_INTERVAL_MS (default 42); between the thresholds the
+    // state holds. MAX 0 disables the pause entirely. ramlan.7: thresholds 60/48 -> 50/42
+    // (pause below 20 fps, resume above ~24 fps): at 17-20 fps the warp is worst and the
+    // chain's fixed GPU cost pushes the real rate lower, yet the old pause never engaged.
+    int max_ms = env_int("DM_LEMONFG_MAX_INTERVAL_MS", 50);
+    int resume_ms = env_int("DM_LEMONFG_RESUME_INTERVAL_MS", 42);
     if (max_ms <= 0) { F.paused_slow = 0; F.slow_streak = 0; F.fast_streak = 0; }
     else if (F.interval > 0) {
         double ms = F.interval * 1e3;

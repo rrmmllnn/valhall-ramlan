@@ -318,14 +318,10 @@ public final class SocAutoTune {
         String tierLabel = chip.tier.label();
         if (BOTW_TITLE_ID.equals(id)) {
             lines.add("DM_OPMODE=0");          // ramlan: handheld 720p on Mali-G615 MC2
-            // ramlan.3-5: draw below 720p by default on Mali-G615 MC2: heavy areas fell to
-            // 12-16 real fps at 720p and still 15-16 at 0.75x (GPU busy 43-47 ms; BOTW game
-            // speed follows the real rate, so that reads as slow-motion). DM_RES_SCALE only
-            // accepts 0.5/0.75/1/1.25/1.5/2 -- ramlan.4's 0.65 was rejected in the log
-            // ("is not one of ...: off") and rendered full 720p at 14-15 fps, so the
-            // default is 0.5x (360p targets, upscaled). The user's own Resolution scale
-            // choice still wins, 1x too.
-            if (!ResScale.own(c, id) && ResScale.global(c) == ResScale.ONE) lines.add("DM_RES_SCALE=0.5");
+            // ramlan.7: full resolution, no DM_RES_SCALE default. ramlan.5's 0.5x gave the
+            // same fps with the same slow-motion/glitching, so the bottleneck is not
+            // resolution; the user chose full res and engine optimisation instead. The
+            // user's own Resolution scale choice still wins when they set one.
             lines.add("DM_VK_TEX_SOFT=1");     // ramlan: soft textures save RAM
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
             if (shouldUseBundledMaliSx2(c, id, chip)) {
