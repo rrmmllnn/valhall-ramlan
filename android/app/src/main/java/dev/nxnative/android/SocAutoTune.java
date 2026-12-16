@@ -343,10 +343,10 @@ public final class SocAutoTune {
             // win over these; applyEnv also drops any key an earlier line already set, so each key
             // below is written once here and nowhere earlier with a different value).
             lines.add("DM_VK_FS_RELAXED=0");        // fp16 material fragment arithmetic; =0 off, =2 also Inputs/samples
-            lines.add("DM_VK_POOL_FB=1");           // restore early-ZS on alpha-test grass; =1 back if pool textures go missing
-            lines.add("DM_VK_INSTANCE=0");          // instanced vegetation runs; Game settings toggle writes the same key first when on
+            lines.add("DM_VK_POOL_FB=0");           // restore early-ZS on alpha-test grass; =1 back if pool textures go missing
+            lines.add("DM_VK_INSTANCE=1");          // instanced vegetation runs; Game settings toggle writes the same key first when on
             lines.add("DM_VK_MALI_NO_AFBC=1");      // AFBC on except danger pairs; =1 old behaviour if colours break
-            lines.add("DM_VK_DISPATCH_DEFER=0");    // compute need not close the MRT pass; =0 old behaviour
+            lines.add("DM_VK_DISPATCH_DEFER=1");    // compute need not close the MRT pass; =0 old behaviour
             lines.add("DM_RES_SCALE_MODE=off");    // 0.5x only POT shadow/cube + <=640 bloom targets; scene stays full; =off disables
             lines.add("DM_VK_TEX_ANISO_MAX=0");     // anisotropy cap; =0 guest samplers as-is
             lines.add("DM_VK_TEX_LOD_BIAS=0");    // +0.5 mip bias (float env); =0 off
