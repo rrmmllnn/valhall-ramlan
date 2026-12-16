@@ -346,7 +346,19 @@ public final class SocAutoTune {
             lines.add("DM_VK_CHUNK_PASS=0"); // ramlan.31 BIG: upstream default on Mali TBDR is 0 (vka_exec.c chunk_check); forcing 500 split the MRT G-buffer pass every 500 draws, each split = store+load ALL attachments (~29.5MB at 720p) on the tiler. Arm best practice: append to existing pass, load/store only when needed. .27 glitch suspects were CLASSIC_RP/DLOOP/LOAD_DC2/AFBC3/QUAD (all reverted .28), not this. env.txt=500 reverts
             lines.add("DM_VK_WORKER_FRAMES=2"); // ramlan.30: 3 drained in bursts -> lsfg pacer warm/burst reject, ZeroFG stopped; 2 generated (ramlan.27)
             lines.add("DM_VK_PUSH_DELTA=1");
-            lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7");
+            lines.add("DM_VK_GPU_FLOOR_PERIOD=8.3"); // ramlan.32: ADPF span target 8.3ms asks governor for top GPU clock (was 16.7); thermal guard still applies. env.txt=16.7 reverts if heat/throttle
+            // ramlan.32: explicit-on pass/barrier/attachment levers (upstream defaults,
+            // pinned so no profile/remote rule can silently turn them off; log proves):
+            // PASS_KEEP/BAR_KEEP keep MRT pass open across SET_RT/game barriers,
+            // RP_SCOPED_BAR scoped barriers, UB_DEFER cross-pass uniform defer,
+            // MRT_DC dead-slot load+store DONT_CARE, MDI_GPU indirect count on GPU.
+            lines.add("DM_VK_PASS_KEEP=1");
+            lines.add("DM_VK_BAR_KEEP=1");
+            lines.add("DM_VK_RP_SCOPED_BAR=1");
+            lines.add("DM_VK_UB_DEFER_CROSS_PASS=1");
+            lines.add("DM_VK_MRT_DC=1");
+            lines.add("DM_VK_MDI_GPU=1");
+            lines.add("DM_VK_PSO_SLOTS=1"); // ramlan.32: 1 bg compile at once, less CPU/thermal steal from frame path
             lines.add("DM_VK_PROF=0"); // ramlan.27: PROF=1 timed EVERY draw (~10 cntvct/draw); pace sampling (1/16) stays
             // ramlan.11: every GPU-lightening lever from the audit in one version, each with its
             // own env gate so a broken-looking one can be switched off alone in env.txt (user lines
