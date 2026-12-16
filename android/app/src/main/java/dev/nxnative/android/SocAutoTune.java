@@ -343,7 +343,7 @@ public final class SocAutoTune {
             // WORKER_FRAMES=2 lets next frame record overlap; PUSH_DELTA cuts encoder
             // descriptor writes (~4500 sets/frame); GPU_FLOOR_PERIOD unclamps ADPF
             // target from 33.3ms so clocks can rise. FS_RELAXED stays 0 (glitch suspect).
-            lines.add("DM_VK_CHUNK_PASS=500"); // ramlan.28: 0 glitch suspect (long MRT pass feedback); 500 clean in ramlan.21 // ramlan.26: upstream Mali default; splitting MRT pass = store+load all attachments per split
+            lines.add("DM_VK_CHUNK_PASS=0"); // ramlan.31 BIG: upstream default on Mali TBDR is 0 (vka_exec.c chunk_check); forcing 500 split the MRT G-buffer pass every 500 draws, each split = store+load ALL attachments (~29.5MB at 720p) on the tiler. Arm best practice: append to existing pass, load/store only when needed. .27 glitch suspects were CLASSIC_RP/DLOOP/LOAD_DC2/AFBC3/QUAD (all reverted .28), not this. env.txt=500 reverts
             lines.add("DM_VK_WORKER_FRAMES=2"); // ramlan.30: 3 drained in bursts -> lsfg pacer warm/burst reject, ZeroFG stopped; 2 generated (ramlan.27)
             lines.add("DM_VK_PUSH_DELTA=1");
             lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7");
@@ -352,7 +352,7 @@ public final class SocAutoTune {
             // own env gate so a broken-looking one can be switched off alone in env.txt (user lines
             // win over these; applyEnv also drops any key an earlier line already set, so each key
             // below is written once here and nowhere earlier with a different value).
-            lines.add("DM_VK_FS_RELAXED=0");        // fp16 material fragment arithmetic; =0 off, =2 also Inputs/samples
+            lines.add("DM_VK_FS_RELAXED=2");        // ramlan.31 BIG: fp16 fragment arithmetic + Inputs/samples (Maxwell original was fp16, translator dropped it); mode1 clean in ramlan.21, mode2 is the bigger cut. env.txt=1 or 0 reverts if banding/shimmer
             lines.add("DM_VK_POOL_FB=0");           // restore early-ZS on alpha-test grass; =1 back if pool textures go missing
             lines.add("DM_VK_INSTANCE=1");          // instanced vegetation runs; Game settings toggle writes the same key first when on
             lines.add("DM_VK_MALI_NO_AFBC=1"); // ramlan.28: AFBC3 glitch suspect, back to clean ramlan.24 // ramlan.26: AFBC on learned-safe, danger pairs off // ramlan.19: AFBC on learned-safe images, danger pairs still off      // AFBC on except danger pairs; =1 old behaviour if colours break
