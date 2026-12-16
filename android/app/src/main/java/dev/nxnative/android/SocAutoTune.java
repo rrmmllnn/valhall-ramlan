@@ -336,7 +336,7 @@ public final class SocAutoTune {
             // skip the tile load too, ADPF cap lifted from 60 (thermal guard 72C
             // still applies), and PROF on so the log carries mrt_dc/gpu-busy pace
             // counters for the next decision.
-            lines.add("DM_VK_CHUNK=400"); // ramlan.27: 200 = ~27 submits/frame vs Mali default 2000; 400 halves submit overhead, GPU still starts early (150 was worse, 200 baseline)
+            lines.add("DM_VK_CHUNK=800"); // ramlan.29: ~6 submits/frame at 4446 draws vs 11 at 400; recording 30.1ms is the target, GPU start still early vs Mali default 2000
             // ramlan.18 root-cause set: frame 61-67ms = GPU 45-49ms + ~14ms CPU/GPU
             // non-overlap (one frame in flight, replay idle ~38ms) + FIFO 60Hz quantise.
             // CHUNK_PASS splits main MRT pass so GPU starts while rest records;
@@ -344,7 +344,7 @@ public final class SocAutoTune {
             // descriptor writes (~4500 sets/frame); GPU_FLOOR_PERIOD unclamps ADPF
             // target from 33.3ms so clocks can rise. FS_RELAXED stays 0 (glitch suspect).
             lines.add("DM_VK_CHUNK_PASS=500"); // ramlan.28: 0 glitch suspect (long MRT pass feedback); 500 clean in ramlan.21 // ramlan.26: upstream Mali default; splitting MRT pass = store+load all attachments per split
-            lines.add("DM_VK_WORKER_FRAMES=2");
+            lines.add("DM_VK_WORKER_FRAMES=3"); // ramlan.29: game 3 presents ahead of replay worker, deeper CPU/GPU overlap (latency +1 frame)
             lines.add("DM_VK_PUSH_DELTA=1");
             lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7");
             lines.add("DM_VK_PROF=0"); // ramlan.27: PROF=1 timed EVERY draw (~10 cntvct/draw); pace sampling (1/16) stays
@@ -395,6 +395,16 @@ public final class SocAutoTune {
             // (default on Turnip only; Mali warp is 16 lanes, one-lane subgroups
             // otherwise). env.txt DM_VK_QUAD_SHFL=0 reverts if colours break.
             lines.add("DM_VK_QUAD_SHFL=0"); // ramlan.28: quad shuffle untested on Mali, glitch suspect, off
+            // ramlan.29 recording attack (30.1 ms/frame at 4446 draws, thermal 2):
+            // pin replay/recording thread to big cores (Dimensity 7300: cpus 4-7 are
+            // the 2.5 GHz A78 cluster, compiler bg already pinned to 0-3); env.txt
+            // DM_VK_AFF_REPLAY=0 reverts if recording gets worse (core order differs).
+            lines.add("DM_VK_AFF_REPLAY=240");
+            // ASTC decode UNORM8 (Arm: 32bpp post-decode, texture cache): explicit on;
+            // note MaliSX2 0.7.1 stock lacks VK_EXT_astc_decode_mode (log UNORM8=0,
+            // driver_id 9 = ARM proprietary so default already 1) so this is a no-op
+            // until a driver exposes the ext again, as 0.7.0 Valhall Fix did.
+            lines.add("DM_VK_ASTC_UNORM8=1");
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
             if (shouldUseBundledMaliSx2(c, id, chip)) {
                 summary = "BOTW (" + tierLabel + "): 30 fps · " + I18n.t(
