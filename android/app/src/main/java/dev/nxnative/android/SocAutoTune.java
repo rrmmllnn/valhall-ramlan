@@ -364,6 +364,7 @@ public final class SocAutoTune {
             // own env gate so a broken-looking one can be switched off alone in env.txt (user lines
             // win over these; applyEnv also drops any key an earlier line already set, so each key
             // below is written once here and nowhere earlier with a different value).
+            lines.add("DM_VK_VRS=2"); // ramlan.33 VRS: VK_KHR_fragment_shading_rate per-draw 2x2 on heavy passes (G-buffer/fullscreen), alpha-test/UI/shadow stay 1x1; Arm best practice up to 2x2 on this Mali gen. env.txt=1 (2x1) or =0 reverts if shimmer/blocky
             lines.add("DM_VK_FS_RELAXED=2");        // ramlan.31 BIG: fp16 fragment arithmetic + Inputs/samples (Maxwell original was fp16, translator dropped it); mode1 clean in ramlan.21, mode2 is the bigger cut. env.txt=1 or 0 reverts if banding/shimmer
             lines.add("DM_VK_POOL_FB=0");           // restore early-ZS on alpha-test grass; =1 back if pool textures go missing
             lines.add("DM_VK_INSTANCE=1");          // instanced vegetation runs; Game settings toggle writes the same key first when on

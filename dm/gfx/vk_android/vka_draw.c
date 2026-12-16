@@ -3390,7 +3390,7 @@ static uint32_t *read_indices(uint64_t addr, int itype, uint32_t count) {
 // The dynamic state the command buffer holds: each draw sets only what changed (the draw path set some 25 states a draw). Valid from the first draw of a submission until
 // something else binds a graphics pipeline with static state (the masked stencil clear: vka_dyn_invalidate) or the submission ends; every graphics pipeline of the draws has
 // the same dynamic states (vka_pso.c), so binding one keeps them, except a mesh pipeline, which has no topology or primitive restart (vka_draw resets DY.topo / DY.pr after one)
-static struct { int valid; VkPipeline pipe; VkViewport vp; VkRect2D sc; uint32_t cull, ff, topo, dt, dw, dc, dbt, stt, dbe, rd, pr, sop[8], smask[6], fbl; float db[3], bc[4]; } DY;   // PEANUTS: fbl: the feedback loop aspects (V.fb_loop)
+static struct { int valid; VkPipeline pipe; VkViewport vp; VkRect2D sc; uint32_t cull, ff, topo, dt, dw, dc, dbt, stt, dbe, rd, pr, sop[8], smask[6], fbl, vrs; float db[3], bc[4]; } DY;   // PEANUTS: fbl: the feedback loop aspects (V.fb_loop)
 #define DY_SET(f, val, call) do { if (!DY.valid || !g_dyn_filter || memcmp(&DY.f, &(val), sizeof DY.f)) { memcpy(&DY.f, &(val), sizeof DY.f); call; } } while (0)
 #define DY_SET1(f, val, call) do { uint32_t v_ = (val); if (!DY.valid || !g_dyn_filter || DY.f != v_) { DY.f = v_; call; } } while (0)
 // The index buffer the command buffer holds: bound again only when it changes (DM_VK_VB_FILTER), forgotten with the dynamic state
@@ -4422,6 +4422,30 @@ static void draw_body(vka_dstate *d, const p_set_rt *rt, int has_rt, const p_sci
           } }
         // PEANUTS end
         DY_SET1(fbl, fm, vk.vkCmdSetAttachmentFeedbackLoopEnableEXT(g_cb, DY.fbl));
+    }
+    // ramlan.33 VRS (VK_KHR_fragment_shading_rate, pipeline rate): coarse shading on heavy passes only.
+    // DM_VK_VRS=1: 2x1, =2: 2x2 (Arm: up to 2x2 efficient on this Mali generation), =0: 1x1 everywhere.
+    // Heavy = large render area with a fragment shader writing colour (G-buffer MRT and fullscreen
+    // lighting/post). Excluded: alpha-test/a2c draws (discard/coverage edges go blocky at coarse rate),
+    // feedback-loop draws (decals read what they write), small passes (UI/HUD/shadow maps stay 1x1).
+    // Depth/stencil/blend still run per sample (Khronos VK_KHR_fragment_shading_rate), so geometry,
+    // silhouettes and depth precision are unchanged; only fragment invocation count falls.
+    if (V.vrs) {
+        int vm = (int)VKA_ENV("DM_VK_VRS", 2);
+        int alpha_on = sh[1] && (sh[1]->e->flags & DMSH_VK_F_ALPHA_TEST) && d->color.alpha_func && d->color.alpha_func != NVN_ALPHA_FUNC_ALWAYS;
+        uint32_t rate = 0;   // 0 = 1x1, 1 = 2x1, 2 = 2x2
+        if (vm > 0 && sh[1] && R.ncolor >= 1 && !alpha_on && !k.a2c && !(V.fb_loop && DY.fbl) &&
+            R.area.extent.width >= 640 && R.area.extent.height >= 360)
+            rate = vm >= 2 ? 2 : 1;
+        if (!DY.valid || !g_dyn_filter || DY.vrs != rate) {
+            DY.vrs = rate;
+            VkExtent2D fs = rate == 2 ? (VkExtent2D){2, 2} : rate == 1 ? (VkExtent2D){2, 1} : (VkExtent2D){1, 1};
+            VkFragmentShadingRateCombinerOpKHR comb[2] = {VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR, VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR};
+            vk.vkCmdSetFragmentShadingRateKHR(g_cb, &fs, comb);
+            static _Atomic int vrs_logged;
+            if (rate && !atomic_exchange(&vrs_logged, 1))
+                VLOG("VRS: coarse shading %ux%u on heavy passes (%u colour targets, %ux%u; DM_VK_VRS=1: 2x1, =0: off)", fs.width, fs.height, R.ncolor, R.area.extent.width, R.area.extent.height);
+        }
     }
     DY.valid = 1;
     // A mod library's vertex hook (NULL unless one is set, dm_mod.h): it may rewrite the draw's vertices in guest memory before the GPU reads them
