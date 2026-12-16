@@ -295,7 +295,7 @@ public final class SocAutoTune {
         // ramlan.10: BOTW gets LOAD_DC=2 and no ADPF cap. These must be set here,
         // once: duplicate env keys later in the list are dropped, first wins
         // (ramlan.9's log proved LOAD_DC stayed 1 and ADPF stayed 60).
-        lines.add(BOTW_TITLE_ID.equals(id) ? "DM_VK_MALI_LOAD_DC=1" : "DM_VK_MALI_LOAD_DC=1");
+        lines.add(BOTW_TITLE_ID.equals(id) ? "DM_VK_MALI_LOAD_DC=2" : "DM_VK_MALI_LOAD_DC=1");
         lines.add("DM_VK_THERMAL_BG_C=72");
         if (BOTW_TITLE_ID.equals(id)) {
             lines.add("DM_VK_COMPILER_BG_CORES=1");
@@ -337,7 +337,17 @@ public final class SocAutoTune {
             // still applies), and PROF on so the log carries mrt_dc/gpu-busy pace
             // counters for the next decision.
             lines.add("DM_VK_CHUNK=300");
-            lines.add("DM_VK_PROF=1");
+            // ramlan.18 root-cause set: frame 61-67ms = GPU 45-49ms + ~14ms CPU/GPU
+            // non-overlap (one frame in flight, replay idle ~38ms) + FIFO 60Hz quantise.
+            // CHUNK_PASS splits main MRT pass so GPU starts while rest records;
+            // WORKER_FRAMES=2 lets next frame record overlap; PUSH_DELTA cuts encoder
+            // descriptor writes (~4500 sets/frame); GPU_FLOOR_PERIOD unclamps ADPF
+            // target from 33.3ms so clocks can rise. FS_RELAXED stays 0 (glitch suspect).
+            lines.add("DM_VK_CHUNK_PASS=750");
+            lines.add("DM_VK_WORKER_FRAMES=2");
+            lines.add("DM_VK_PUSH_DELTA=1");
+            lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7");
+            lines.add("DM_VK_PROF=0"); // ramlan.18: per-draw profiling off (pace sampling stays)
             // ramlan.11: every GPU-lightening lever from the audit in one version, each with its
             // own env gate so a broken-looking one can be switched off alone in env.txt (user lines
             // win over these; applyEnv also drops any key an earlier line already set, so each key
@@ -349,7 +359,7 @@ public final class SocAutoTune {
             lines.add("DM_VK_DISPATCH_DEFER=1");    // compute need not close the MRT pass; =0 old behaviour
             lines.add("DM_RES_SCALE_MODE=both");   // ramlan.17: selective 0.5x POT shadow/cube + <=640 bloom only; scene stays full res; =off disables
             lines.add("DM_VK_TEX_ANISO_MAX=2");     // ramlan.16: aniso cap 2 alone (ramlan.15 colours clean; GPU busy p50 44ms grass scene); =0 guest as-is
-            lines.add("DM_VK_TEX_LOD_BIAS=0");    // +0.5 mip bias (float env); =0 off
+            lines.add("DM_VK_TEX_LOD_BIAS=0.5"); // ramlan.18: texture bandwidth    // +0.5 mip bias (float env); =0 off
             // VRS 2x2 VFX skipped in ramlan.11: no fragment-shading-rate extension/feature/pipeline
             // state in the host and no provable VFX-only draw marker (see implementation report)
             lines.add("DM_VK_CLASSIC_RP=0");        // classic render passes (MRT DC ops are in the rpkey since ramlan.8); =0 dynamic
