@@ -34,8 +34,8 @@ public final class SocAutoTune {
     static final String TOTK_TITLE_ID = "0100F2C0115B6000";
     static final String SMO_TITLE_ID = "0100000000010000";
     private static final String BUNDLED_MALISX2_ASSET = "drivers/malisx2-0.7.0-valhall-fix.zip";
-    private static final String BUNDLED_MALISX2_DIR = "MaliSX2_0.7.0_Valhall_Fix";
-    private static final String BUNDLED_MALISX2_VERSION_TAG = "Valhall Fix v2";
+    private static final String BUNDLED_MALISX2_DIR = "MaliSX2_0.7.1";
+    private static final String BUNDLED_MALISX2_VERSION_TAG = "0.7.1";
 
     private static final Set<String> HEAVY_OOM_TITLES = new HashSet<>(Arrays.asList(
             BOTW_TITLE_ID,
@@ -336,14 +336,14 @@ public final class SocAutoTune {
             // skip the tile load too, ADPF cap lifted from 60 (thermal guard 72C
             // still applies), and PROF on so the log carries mrt_dc/gpu-busy pace
             // counters for the next decision.
-            lines.add("DM_VK_CHUNK=150"); // ramlan.19: earlier GPU start
+            lines.add("DM_VK_CHUNK=200"); // ramlan.25: revert 150 (ramlan.24 recording 35.5ms vs 19ms at 200)
             // ramlan.18 root-cause set: frame 61-67ms = GPU 45-49ms + ~14ms CPU/GPU
             // non-overlap (one frame in flight, replay idle ~38ms) + FIFO 60Hz quantise.
             // CHUNK_PASS splits main MRT pass so GPU starts while rest records;
             // WORKER_FRAMES=2 lets next frame record overlap; PUSH_DELTA cuts encoder
             // descriptor writes (~4500 sets/frame); GPU_FLOOR_PERIOD unclamps ADPF
             // target from 33.3ms so clocks can rise. FS_RELAXED stays 0 (glitch suspect).
-            lines.add("DM_VK_CHUNK_PASS=150"); // ramlan.19
+            lines.add("DM_VK_CHUNK_PASS=500"); // ramlan.25: revert 150, ramlan.21 value
             lines.add("DM_VK_WORKER_FRAMES=2");
             lines.add("DM_VK_PUSH_DELTA=1");
             lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7");
@@ -376,7 +376,7 @@ public final class SocAutoTune {
             // ramlan.22: upstream 2.1.0 base, ZeroFG untouched, no culling, full image.
             // Non-visual engine package only: overlap, mailbox, MRT DC (code), instance,
             // dispatch defer, encoder batching. Grass/shadow/visual cuts cancelled by user.
-            lines.add("DM_VK_ENC_BATCH=16384");
+            lines.add("DM_VK_ENC_BATCH=4096"); // ramlan.25: upstream default, 16384 suspect in recording regression
             // ramlan.23: ZeroFG ReallyZero (official 2.1.0's clean Mali FG), no culling,
             // full image; env.txt DM_FG_ENGINE=lsfg returns to the old backend
             lines.add("DM_FG_ENGINE=zerofg");
@@ -384,12 +384,12 @@ public final class SocAutoTune {
             lines.add("DM_ZEROFG_MODE=0");
             lines.add("DM_ZEROFG_BACKEND=0");
             lines.add("DM_ZEROFG_RGBA8_OUT=1");
-            lines.add("DM_VK_ENC_TAIL=65536");
+            lines.add("DM_VK_ENC_TAIL=16384"); // ramlan.25: upstream default
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
             if (shouldUseBundledMaliSx2(c, id, chip)) {
                 summary = "BOTW (" + tierLabel + "): 30 fps · " + I18n.t(
-                        "MaliSX2 0.7.0 driver (Valhall Fix, credits ARMSX2/bmdhacks) + TBDR Load-DC + Anti-OOM",
-                        "Driver MaliSX2 0.7.0 (Valhall Fix, créditos ARMSX2/bmdhacks) + TBDR Load-DC + Anti-OOM");
+                        "MaliSX2 0.7.1 driver (credits ARMSX2/bmdhacks) + TBDR Load-DC + Anti-OOM",
+                        "Driver MaliSX2 0.7.1 (créditos ARMSX2/bmdhacks) + TBDR Load-DC + Anti-OOM");
             } else {
                 summary = "BOTW (" + tierLabel + "): 30 fps · " + I18n.t("TBDR Load-DC + 4-way Memo + Thermal/OOM Guard", "TBDR Load-DC + Memo 4 vías + Protección Térmica/RAM");
             }
@@ -397,8 +397,8 @@ public final class SocAutoTune {
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
             if (shouldUseBundledMaliSx2(c, id, chip)) {
                 summary = "TOTK (" + tierLabel + "): 30 fps · " + I18n.t(
-                        "MaliSX2 0.7.0 driver (Valhall Fix, credits ARMSX2/bmdhacks) + TBDR + Anti-OOM",
-                        "Driver MaliSX2 0.7.0 (Valhall Fix, créditos ARMSX2/bmdhacks) + TBDR + Anti-OOM");
+                        "MaliSX2 0.7.1 driver (credits ARMSX2/bmdhacks) + TBDR + Anti-OOM",
+                        "Driver MaliSX2 0.7.1 (créditos ARMSX2/bmdhacks) + TBDR + Anti-OOM");
             } else {
                 summary = "TOTK (" + tierLabel + "): 30 fps · " + I18n.t("TBDR Load-DC + 4-way Memo + Anti-OOM", "TBDR Load-DC + Memo 4 vías + Anti-OOM");
             }
@@ -412,8 +412,8 @@ public final class SocAutoTune {
         } else if (SMO_TITLE_ID.equals(id)) {
             if (shouldUseBundledMaliSx2(c, id, chip)) {
                 summary = "Super Mario Odyssey (" + tierLabel + "): " + I18n.t(
-                        "MaliSX2 0.7.0 driver (Valhall Fix, credits ARMSX2/bmdhacks) + 4-way Memo + TBDR Load-DC + Thermal Guard",
-                        "Driver MaliSX2 0.7.0 (Valhall Fix, créditos ARMSX2/bmdhacks) + Memo 4 vías + TBDR Load-DC + Control Térmico");
+                        "MaliSX2 0.7.1 driver (credits ARMSX2/bmdhacks) + 4-way Memo + TBDR Load-DC + Thermal Guard",
+                        "Driver MaliSX2 0.7.1 (créditos ARMSX2/bmdhacks) + Memo 4 vías + TBDR Load-DC + Control Térmico");
             } else {
                 summary = "Super Mario Odyssey (" + tierLabel + "): " + I18n.t("4-way Memo + TBDR Load-DC + Thermal Guard", "Memo 4 vías + TBDR Load-DC + Control Térmico");
             }
@@ -477,7 +477,7 @@ public final class SocAutoTune {
     static String activeBundledDriverLabel(Context c, String titleId) {
         if (!Prefs.autoTune(c)) return null;
         String id = titleId == null ? "" : titleId.trim().toUpperCase(Locale.ROOT);
-        return shouldUseBundledMaliSx2(c, id, detect(c)) ? "MaliSX2 0.7.0 (Valhall Fix)" : null;
+        return shouldUseBundledMaliSx2(c, id, detect(c)) ? "MaliSX2 0.7.1" : null;
     }
 
     static String toastText(Context c, String titleId) {
