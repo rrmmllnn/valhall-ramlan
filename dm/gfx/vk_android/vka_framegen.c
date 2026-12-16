@@ -351,7 +351,23 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
         vk.vkCmdBlitImage(cb, im->img, VK_IMAGE_LAYOUT_GENERAL, dst, VK_IMAGE_LAYOUT_GENERAL, 1, &b, VK_FILTER_NEAREST);
     }
     if (F.zfg) {   // ramlan.23: interpolate previous -> current at the pacer's phases
-        if (!warm || !F.have_prev) ng = 0;
+        // ramlan.30: DM_ZEROFG_FORCE=1 (default in SocAutoTune): the LSFG pacer's
+        // burst/warm rejection (lsfg_pacer.c: arrivals faster than 3x smoothed
+        // for <5 frames, or >100ms gaps -> 1s stabilize) vetoed generation at
+        // real 14 with bursty presents (ramlan.29: 14->15, no generated frame).
+        // ReallyZero is cheap and fixed-multiplier: generate mult-1 every frame
+        // that has a previous frame; hold is half the measured interval.
+        if (VKA_ENV("DM_ZEROFG_FORCE", 0) && F.have_prev && ng == 0) {
+            ng = (size_t)(mult < 2 ? 1 : mult - 1);
+            if (ng > LSFG_MAX_GENERATIONS) ng = LSFG_MAX_GENERATIONS;
+            po.interval = F.pacer.smoothed_interval > period ? F.pacer.smoothed_interval : period;
+            po.hold = po.interval / (double)(ng + 1);
+            static _Atomic int nforce;
+            if (atomic_fetch_add(&nforce, 1) % 300 == 0)
+                VLOG("frame generation: ZeroFG forced %zu generated (pacer vetoed; interval %.1f ms, count %llu)", ng, po.interval * 1e3, (unsigned long long)count);
+        }
+        if (!F.have_prev) ng = 0;
+        else if (!warm && !VKA_ENV("DM_ZEROFG_FORCE", 0)) ng = 0;
         for (size_t g = 0; g < ng; g++) {
             float phase = (float)(g + 1) / (float)(ng + 1);
             int r = vka_zfg_interp(F.zfg, cb, (unsigned)(k * 3 + g),

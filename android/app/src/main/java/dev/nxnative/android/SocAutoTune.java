@@ -336,7 +336,7 @@ public final class SocAutoTune {
             // skip the tile load too, ADPF cap lifted from 60 (thermal guard 72C
             // still applies), and PROF on so the log carries mrt_dc/gpu-busy pace
             // counters for the next decision.
-            lines.add("DM_VK_CHUNK=800"); // ramlan.29: ~6 submits/frame at 4446 draws vs 11 at 400; recording 30.1ms is the target, GPU start still early vs Mali default 2000
+            lines.add("DM_VK_CHUNK=400"); // ramlan.30: 800+WORKER3 made presents bursty, FG pacer burst-reject killed ZeroFG (14->15); 400 generated in ramlan.27
             // ramlan.18 root-cause set: frame 61-67ms = GPU 45-49ms + ~14ms CPU/GPU
             // non-overlap (one frame in flight, replay idle ~38ms) + FIFO 60Hz quantise.
             // CHUNK_PASS splits main MRT pass so GPU starts while rest records;
@@ -344,7 +344,7 @@ public final class SocAutoTune {
             // descriptor writes (~4500 sets/frame); GPU_FLOOR_PERIOD unclamps ADPF
             // target from 33.3ms so clocks can rise. FS_RELAXED stays 0 (glitch suspect).
             lines.add("DM_VK_CHUNK_PASS=500"); // ramlan.28: 0 glitch suspect (long MRT pass feedback); 500 clean in ramlan.21 // ramlan.26: upstream Mali default; splitting MRT pass = store+load all attachments per split
-            lines.add("DM_VK_WORKER_FRAMES=3"); // ramlan.29: game 3 presents ahead of replay worker, deeper CPU/GPU overlap (latency +1 frame)
+            lines.add("DM_VK_WORKER_FRAMES=2"); // ramlan.30: 3 drained in bursts -> lsfg pacer warm/burst reject, ZeroFG stopped; 2 generated (ramlan.27)
             lines.add("DM_VK_PUSH_DELTA=1");
             lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7");
             lines.add("DM_VK_PROF=0"); // ramlan.27: PROF=1 timed EVERY draw (~10 cntvct/draw); pace sampling (1/16) stays
@@ -384,6 +384,9 @@ public final class SocAutoTune {
             lines.add("DM_ZEROFG_MODE=0");
             lines.add("DM_ZEROFG_BACKEND=0");
             lines.add("DM_ZEROFG_RGBA8_OUT=1");
+            lines.add("DM_ZEROFG_FORCE=1"); // ramlan.30: ZeroFG generates every frame with a previous frame, pacer burst/warm cannot veto (env.txt=0 restores pacer)
+            lines.add("DM_LSFG_MIN_FPS=0"); // ramlan.30: no min-base floor at real 14
+            lines.add("DM_VK_GPUPROF=600"); // ramlan.30: 1 frame/600 GPU pass breakdown in log (gpu prof: by site) for next lever; encoder off that frame only
             lines.add("DM_VK_ENC_TAIL=16384"); // ramlan.25: upstream default
             // ramlan.27 target real 30, engine only, graphics untouched:
             // DLOOP_KEEP: depth sample+write draws keep the MRT pass open instead of
