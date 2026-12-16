@@ -336,7 +336,7 @@ public final class SocAutoTune {
             // skip the tile load too, ADPF cap lifted from 60 (thermal guard 72C
             // still applies), and PROF on so the log carries mrt_dc/gpu-busy pace
             // counters for the next decision.
-            lines.add("DM_VK_CHUNK=200"); // ramlan.25: revert 150 (ramlan.24 recording 35.5ms vs 19ms at 200)
+            lines.add("DM_VK_CHUNK=400"); // ramlan.27: 200 = ~27 submits/frame vs Mali default 2000; 400 halves submit overhead, GPU still starts early (150 was worse, 200 baseline)
             // ramlan.18 root-cause set: frame 61-67ms = GPU 45-49ms + ~14ms CPU/GPU
             // non-overlap (one frame in flight, replay idle ~38ms) + FIFO 60Hz quantise.
             // CHUNK_PASS splits main MRT pass so GPU starts while rest records;
@@ -347,7 +347,7 @@ public final class SocAutoTune {
             lines.add("DM_VK_WORKER_FRAMES=2");
             lines.add("DM_VK_PUSH_DELTA=1");
             lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7");
-            lines.add("DM_VK_PROF=1"); // ramlan.18: per-draw profiling off (pace sampling stays)
+            lines.add("DM_VK_PROF=0"); // ramlan.27: PROF=1 timed EVERY draw (~10 cntvct/draw); pace sampling (1/16) stays
             // ramlan.11: every GPU-lightening lever from the audit in one version, each with its
             // own env gate so a broken-looking one can be switched off alone in env.txt (user lines
             // win over these; applyEnv also drops any key an earlier line already set, so each key
