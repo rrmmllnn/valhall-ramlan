@@ -299,7 +299,7 @@ public final class SocAutoTune {
         lines.add("DM_VK_THERMAL_BG_C=72");
         if (BOTW_TITLE_ID.equals(id)) {
             lines.add("DM_VK_COMPILER_BG_CORES=1");
-            lines.add("DM_VK_ADPF_CAP_PCT=60");
+            lines.add("DM_VK_ADPF_CAP_PCT=100"); // ramlan.34: no ADPF target scaling down (was 60)
         } else if (chip.tier == Tier.MALI_HIGH) {
             lines.add("DM_VK_COMPILER_BG_CORES=1");
             lines.add("DM_VK_ADPF_CAP_PCT=50");
@@ -344,7 +344,10 @@ public final class SocAutoTune {
             // descriptor writes (~4500 sets/frame); GPU_FLOOR_PERIOD unclamps ADPF
             // target from 33.3ms so clocks can rise. FS_RELAXED stays 0 (glitch suspect).
             lines.add("DM_VK_CHUNK_PASS=0"); // ramlan.31 BIG: upstream default on Mali TBDR is 0 (vka_exec.c chunk_check); forcing 500 split the MRT G-buffer pass every 500 draws, each split = store+load ALL attachments (~29.5MB at 720p) on the tiler. Arm best practice: append to existing pass, load/store only when needed. .27 glitch suspects were CLASSIC_RP/DLOOP/LOAD_DC2/AFBC3/QUAD (all reverted .28), not this. env.txt=500 reverts
-            lines.add("DM_VK_WORKER_FRAMES=2"); // ramlan.30: 3 drained in bursts -> lsfg pacer warm/burst reject, ZeroFG stopped; 2 generated (ramlan.27)
+            lines.add("DM_VK_WORKER_FRAMES=3"); // ramlan.34 BIG sync: FPS locked ~13-14 in EVERY area = serial chain, not scene. Game only 2 presents ahead of replay worker + present thread CPU-waits GPU fence each frame (prewait) serialised recording/GPU/present. 3 ahead deepens overlap; ZeroFG FORCE (.30) already defeats pacer burst veto that killed FG at 3 in .29. env.txt=2 reverts
+            lines.add("DM_VK_PRESENT_PREWAIT=0"); // ramlan.34: present thread no longer CPU-waits the game fence before submitting its copy; the copy still waits the timeline in-queue, order unchanged. env.txt=1 reverts if black bands
+            lines.add("DM_VK_PRESENT_TL_NO_PREWAIT=1"); // ramlan.34: host-signalled timeline, no prewait default
+            lines.add("DM_LSFG_GEN_PREWAIT=0"); // ramlan.34: generated-frame copy also submitted without CPU fence wait
             lines.add("DM_VK_PUSH_DELTA=1");
             lines.add("DM_VK_GPU_FLOOR_PERIOD=8.3"); // ramlan.32: ADPF span target 8.3ms asks governor for top GPU clock (was 16.7); thermal guard still applies. env.txt=16.7 reverts if heat/throttle
             // ramlan.32: explicit-on pass/barrier/attachment levers (upstream defaults,
