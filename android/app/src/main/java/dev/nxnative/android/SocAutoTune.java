@@ -347,12 +347,12 @@ public final class SocAutoTune {
             lines.add("DM_VK_WORKER_FRAMES=2");
             lines.add("DM_VK_PUSH_DELTA=1");
             lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7");
-            lines.add("DM_VK_PROF=0"); // ramlan.18: per-draw profiling off (pace sampling stays)
+            lines.add("DM_VK_PROF=1"); // ramlan.18: per-draw profiling off (pace sampling stays)
             // ramlan.11: every GPU-lightening lever from the audit in one version, each with its
             // own env gate so a broken-looking one can be switched off alone in env.txt (user lines
             // win over these; applyEnv also drops any key an earlier line already set, so each key
             // below is written once here and nowhere earlier with a different value).
-            lines.add("DM_VK_FS_RELAXED=0");        // fp16 material fragment arithmetic; =0 off, =2 also Inputs/samples
+            lines.add("DM_VK_FS_RELAXED=1");        // fp16 material fragment arithmetic; =0 off, =2 also Inputs/samples
             lines.add("DM_VK_POOL_FB=0");           // restore early-ZS on alpha-test grass; =1 back if pool textures go missing
             lines.add("DM_VK_INSTANCE=1");          // instanced vegetation runs; Game settings toggle writes the same key first when on
             lines.add("DM_VK_MALI_NO_AFBC=1"); // ramlan.19: AFBC on learned-safe images, danger pairs still off      // AFBC on except danger pairs; =1 old behaviour if colours break
