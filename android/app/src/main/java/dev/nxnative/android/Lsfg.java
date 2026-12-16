@@ -33,7 +33,7 @@ final class Lsfg {
     static File privateCopy(Context c) { return new File(c.getFilesDir(), "lsfg/Lossless.dll"); }
 
     private static SharedPreferences prefs(Context c) { return Prefs.of(c); }
-    static boolean on(Context c) { return prefs(c).getBoolean("lsfg", true); }   // ramlan: Lemon FG on by default
+    static boolean on(Context c) { return prefs(c).getBoolean("lsfg", false); }
     static int multiplier(Context c) { return prefs(c).getInt("lsfg_mult", 2); }
     static int target(Context c) { return prefs(c).getInt("lsfg_target", 0); }
     /** Motion estimation resolution, % of the picture: 50 by default (at 1280x720 on an Adreno 740, 3x at the game's own 33 fps where 100 % was not worth one
@@ -99,12 +99,10 @@ final class Lsfg {
     static void env(Context c, List<String> env) {
         File dll = find(c);
         if (dll != null) env.add("DM_LSFG_DLL=" + dll.getPath());
-        env.add("DM_FG_ENGINE=lemon");   // ramlan: Lemon FG (no Lossless.dll; LSFG cannot run on Mali)
         env.add("DM_LSFG=" + (on(c) ? 1 : 0));
         env.add("DM_LSFG_MULT=" + multiplier(c));
         env.add("DM_LSFG_TARGET=" + target(c));
         env.add("DM_LSFG_FLOW=" + flow(c));
-        env.add("DM_LEMONFG_SCALE=" + flow(c));   // ramlan.8: the flow setting (25 for Ramlan) is the Lemon chain scale; before this it was inert and the chain ran at 33%
     }
 
     private static RadioGroup choice(Context c, int[] values, int current, String[] labels, java.util.function.IntConsumer pick) {
@@ -124,7 +122,7 @@ final class Lsfg {
     /** The settings rows (main screen dialog and the in-game panel); apply runs after each change (in game: Native.frameGenSet). Returns the status line (null without LSFG in this build) */
     static TextView rows(Context c, LinearLayout box, String status, Runnable apply) {
         TextView head = new TextView(c);
-        head.setText("Frame generation (Lemon FG)");
+        head.setText("Frame generation (Lossless Scaling, your own Lossless.dll)");
         head.setPadding(0, 24, 0, 0);
         box.addView(head);
         if (!BuildConfig.NX_LSFG) { TextView t = new TextView(c); t.setText(dev.peanuts.smooth.DevView.panel(c, "Not in this build (built with -PnxLsfg=false)."));   /* PEANUTS: Developer view off: player words */ box.addView(t); return null; }
@@ -134,7 +132,7 @@ final class Lsfg {
         opts.setOrientation(LinearLayout.VERTICAL); fixed.setOrientation(LinearLayout.VERTICAL);
         Runnable vis = () -> { opts.setVisibility(on(c) ? View.VISIBLE : View.GONE); fixed.setVisibility(target(c) == 0 ? View.VISIBLE : View.GONE); };
         CheckBox on = new CheckBox(c);
-        on.setText("Frame generation (Lemon FG)");
+        on.setText("Frame generation (LSFG)");
         on.setChecked(on(c));
         on.setOnCheckedChangeListener((b, v) -> { prefs(c).edit().putBoolean("lsfg", v).commit(); vis.run(); apply.run(); });
         box.addView(on);

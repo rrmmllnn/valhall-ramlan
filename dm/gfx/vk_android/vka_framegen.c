@@ -24,17 +24,6 @@ static char g_reason[256] = "off";
 static pthread_mutex_t g_rmu = PTHREAD_MUTEX_INITIALIZER;
 static void reason(const char *fmt, const char *a) { pthread_mutex_lock(&g_rmu); snprintf(g_reason, sizeof g_reason, fmt, a); pthread_mutex_unlock(&g_rmu); }
 
-// ramlan: frame generation engine: DM_FG_ENGINE=lemon (default in this build: Lemon FG, no
-// Lossless.dll, works on Mali) or lsfg (the upstream Lossless Scaling path). Mutually exclusive.
-static _Atomic int g_engine = -1;   // 0 lsfg, 1 lemon
-int vka_lfg_frame(uint64_t, const int *, double, uint64_t, int, vka_img **, double *, double *);
-int vka_lfg_status(char *, int);
-void vka_lfg_off(void);
-static int fg_engine(void) {
-    int e = atomic_load(&g_engine);
-    if (e < 0) { const char *v = getenv("DM_FG_ENGINE"); e = v && !strcmp(v, "lsfg") ? 0 : 1; atomic_store(&g_engine, e); }
-    return e;
-}
 static void settings_init(void) {
     int exp = -1;
     if (atomic_load(&g_on) != -1) return;
@@ -43,7 +32,7 @@ static void settings_init(void) {
     if ((e = getenv("DM_LSFG_TARGET"))) atomic_store(&g_target, atoi(e));
     if ((e = getenv("DM_LSFG_FLOW"))) atomic_store(&g_flow, atoi(e));
     e = getenv("DM_LSFG");
-    atomic_compare_exchange_strong(&g_on, &exp, e ? (atoi(e) ? 1 : 0) : fg_engine());   // ramlan: Lemon FG on by default
+    atomic_compare_exchange_strong(&g_on, &exp, e && atoi(e) ? 1 : 0);
 }
 
 // PEANUTS: let window display policy observe initialized requested FG state independently of rendering warm-up.
@@ -59,7 +48,6 @@ void nxhost_framegen_set(int on, int multiplier, int target_rate, int flow_pct) 
 
 int nxhost_framegen_status(char *buf, int n) {
     settings_init();
-    if (fg_engine() && atomic_load(&g_on) > 0) return vka_lfg_status(buf, n);
     int st = atomic_load(&g_state);
     if (buf && n > 0) { pthread_mutex_lock(&g_rmu); snprintf(buf, (size_t)n, "%s", g_reason); pthread_mutex_unlock(&g_rmu); }
     return st;
@@ -68,15 +56,8 @@ int nxhost_framegen_status(char *buf, int n) {
 #ifndef NX_LSFG
 int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence, int format,
                  double acq_s, double game_wait_s, vka_img **gen, double *hold, double *out_period) {   // PEANUTS(upstream-candidate)
-    settings_init(); *hold = 0; *out_period = 0;
-    if (fg_engine()) {
-        if (atomic_load(&g_on) <= 0) { vka_lfg_off(); atomic_store(&g_state, 0); reason("%s", "off"); vka_fps_fg(0, 1); return 0; }
-        int ng = vka_lfg_frame(serial, crop, period, fence, format, gen, hold, out_period);
-        char b[256]; int st = vka_lfg_status(b, sizeof b);
-        atomic_store(&g_state, st); reason("%s", b); vka_fps_fg(st, ng + 1);
-        return ng;
-    }
     (void)serial; (void)crop; (void)period; (void)fence; (void)format; (void)acq_s; (void)game_wait_s; (void)gen;
+    settings_init(); *hold = 0; *out_period = 0;
     if (atomic_load(&g_on) > 0) { atomic_store(&g_state, -1); reason("%s", "not in this build (built without NX_LSFG)"); vka_fps_fg(-1, 1); }
     return 0;
 }
@@ -261,14 +242,6 @@ int vka_fg_frame(uint64_t serial, const int *crop, double period, uint64_t fence
                  double acq_s, double game_wait_s, vka_img **gen, double *hold, double *out_period) {   // PEANUTS(upstream-candidate)
     settings_init();
     *hold = 0; *out_period = 0;
-    if (fg_engine()) {   // ramlan: Lemon FG instead of LSFG
-        if (atomic_load(&g_on) <= 0) { vka_lfg_off(); if (F.chain) teardown(); atomic_store(&g_state, 0); reason("%s", "off"); vka_fps_fg(0, 1); return 0; }
-        if (F.chain) teardown();
-        int ng = vka_lfg_frame(serial, crop, period, fence, format, gen, hold, out_period);
-        char b[256]; int st = vka_lfg_status(b, sizeof b);
-        atomic_store(&g_state, st); reason("%s", b); vka_fps_fg(st, ng + 1);
-        return ng;
-    }
     int on = atomic_load(&g_on) > 0, mult = atomic_load(&g_mult), target = atomic_load(&g_target), flow = atomic_load(&g_flow);
     if (!on) {
         if (F.chain) { teardown(); VLOG("frame generation off"); }
