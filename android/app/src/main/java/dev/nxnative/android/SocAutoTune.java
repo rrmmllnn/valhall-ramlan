@@ -385,6 +385,16 @@ public final class SocAutoTune {
             lines.add("DM_ZEROFG_BACKEND=0");
             lines.add("DM_ZEROFG_RGBA8_OUT=1");
             lines.add("DM_VK_ENC_TAIL=16384"); // ramlan.25: upstream default
+            // ramlan.27 target real 30, engine only, graphics untouched:
+            // DLOOP_KEEP: depth sample+write draws keep the MRT pass open instead of
+            // dread-splitting it (driver has no attachment-feedback-loop ext; each
+            // split = store+load all attachments on the tiler, PPSSPP Mali evidence:
+            // passes/copies are the first cost). env.txt DM_VK_DLOOP_KEEP=0 reverts.
+            lines.add("DM_VK_DLOOP_KEEP=1");
+            // QUAD_SHFL: pixel warp shuffles inside a quad become quad swaps
+            // (default on Turnip only; Mali warp is 16 lanes, one-lane subgroups
+            // otherwise). env.txt DM_VK_QUAD_SHFL=0 reverts if colours break.
+            lines.add("DM_VK_QUAD_SHFL=1");
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
             if (shouldUseBundledMaliSx2(c, id, chip)) {
                 summary = "BOTW (" + tierLabel + "): 30 fps · " + I18n.t(

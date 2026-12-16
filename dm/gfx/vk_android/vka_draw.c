@@ -3593,6 +3593,17 @@ void vka_draw_pace(char *b, size_t n, double *draw_us) {
         if (o < n) o += (size_t)snprintf(b + o, n - o, "; sets: walk %.2f, writes %.2f (%.1f images %.2f, driver segments %.2f), push %.2f)",
                                          d.ps[0] * us, d.ps[1] * us, d.ps[5] / (double)d.n, d.ps[4] * us, d.ps[3] * us, d.ps[2] * us);
     }
+    // ramlan.27: per-category counters in the pace line so the next bottleneck is
+    // measured, not guessed: render passes and barriers (full ALL_COMMANDS vs
+    // stage-scoped) a frame, over the frames since the last pace line.
+    { extern uint64_t vka_n_bar, vka_n_sbar; uint64_t vka_frame(void);
+      static uint64_t rp0, fb0, sb0, fr0;
+      uint64_t fr = vka_frame(), nf = fr > fr0 ? fr - fr0 : 0;
+      if (nf && fr0 && o < n) o += (size_t)snprintf(b + o, n - o, "%spasses %.0f a frame, barriers %.0f (full %.0f, scoped %.0f)",
+          o ? "; " : "", (double)(vka_n_rp - rp0) / (double)nf,
+          (double)((vka_n_bar - fb0) + (vka_n_sbar - sb0)) / (double)nf,
+          (double)(vka_n_bar - fb0) / (double)nf, (double)(vka_n_sbar - sb0) / (double)nf);
+      rp0 = vka_n_rp; fb0 = vka_n_bar; sb0 = vka_n_sbar; fr0 = fr; }
     if (o < n) o += (size_t)snprintf(b + o, n - o, "%svertex input kept %.0f %% (DM_VK_VIN_SKIP), vertex buffers kept %.0f %%, driver segments %.0f %% by their inputs (DM_VK_DRV_STAMP) of %.0f %% bound again",
                                       o ? "; " : "", vk + vb ? 100.0 * vk / (double)(vk + vb) : 0.0, bk + bb ? 100.0 * bk / (double)(bk + bb) : 0.0, dh ? 100.0 * ds / (double)dh : 0.0, dh + dm ? 100.0 * dh / (double)(dh + dm) : 0.0);
 }
