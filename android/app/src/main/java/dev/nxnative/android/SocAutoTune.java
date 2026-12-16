@@ -299,7 +299,7 @@ public final class SocAutoTune {
         lines.add("DM_VK_THERMAL_BG_C=72");
         if (BOTW_TITLE_ID.equals(id)) {
             lines.add("DM_VK_COMPILER_BG_CORES=1");
-            lines.add("DM_VK_ADPF_CAP_PCT=100");
+            lines.add("DM_VK_ADPF_CAP_PCT=60");
         } else if (chip.tier == Tier.MALI_HIGH) {
             lines.add("DM_VK_COMPILER_BG_CORES=1");
             lines.add("DM_VK_ADPF_CAP_PCT=50");
@@ -342,21 +342,20 @@ public final class SocAutoTune {
             // own env gate so a broken-looking one can be switched off alone in env.txt (user lines
             // win over these; applyEnv also drops any key an earlier line already set, so each key
             // below is written once here and nowhere earlier with a different value).
-            lines.add("DM_VK_FS_RELAXED=1");        // fp16 material fragment arithmetic; =0 off, =2 also Inputs/samples
+            lines.add("DM_VK_FS_RELAXED=0");        // fp16 material fragment arithmetic; =0 off, =2 also Inputs/samples
             lines.add("DM_VK_POOL_FB=1");           // restore early-ZS on alpha-test grass; =1 back if pool textures go missing
             lines.add("DM_VK_INSTANCE=0");          // instanced vegetation runs; Game settings toggle writes the same key first when on
             lines.add("DM_VK_MALI_NO_AFBC=1");      // AFBC on except danger pairs; =1 old behaviour if colours break
             lines.add("DM_VK_DISPATCH_DEFER=0");    // compute need not close the MRT pass; =0 old behaviour
             lines.add("DM_RES_SCALE_MODE=off");    // 0.5x only POT shadow/cube + <=640 bloom targets; scene stays full; =off disables
-            lines.add("DM_VK_TEX_ANISO_MAX=2");     // anisotropy cap; =0 guest samplers as-is
-            lines.add("DM_VK_TEX_LOD_BIAS=0.5");    // +0.5 mip bias (float env); =0 off
-            lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7"); // ADPF span target 16.7 ms, clock floor higher; remove for 33.3
+            lines.add("DM_VK_TEX_ANISO_MAX=0");     // anisotropy cap; =0 guest samplers as-is
+            lines.add("DM_VK_TEX_LOD_BIAS=0");    // +0.5 mip bias (float env); =0 off
             // VRS 2x2 VFX skipped in ramlan.11: no fragment-shading-rate extension/feature/pipeline
             // state in the host and no provable VFX-only draw marker (see implementation report)
             lines.add("DM_VK_CLASSIC_RP=0");        // classic render passes (MRT DC ops are in the rpkey since ramlan.8); =0 dynamic
             lines.add("DM_VK_FB_LOOP=1");          // no attachment feedback-loop extensions; =1 back if decals go stale
-            lines.add("DM_VK_FRAME_RATE=0");        // release the ~60 Hz window frame-rate vote; =1 old behaviour
-            lines.add("DM_VK_TEX_SOFT_LEVELS=2");   // soft textures drop 2 finest mips; =1 back if close textures blur
+            lines.add("DM_VK_FRAME_RATE=1");        // release the ~60 Hz window frame-rate vote; =1 old behaviour
+            lines.add("DM_VK_TEX_SOFT_LEVELS=1");   // soft textures drop 2 finest mips; =1 back if close textures blur
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
             if (shouldUseBundledMaliSx2(c, id, chip)) {
                 summary = "BOTW (" + tierLabel + "): 30 fps · " + I18n.t(
