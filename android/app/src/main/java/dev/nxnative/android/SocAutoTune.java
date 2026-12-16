@@ -292,9 +292,15 @@ public final class SocAutoTune {
 
         String id = titleId == null ? "" : titleId.trim().toUpperCase(Locale.ROOT);
         lines.add("DM_VK_TEX_MEMO_WAYS=4");
-        lines.add("DM_VK_MALI_LOAD_DC=1");
+        // ramlan.10: BOTW gets LOAD_DC=2 and no ADPF cap. These must be set here,
+        // once: duplicate env keys later in the list are dropped, first wins
+        // (ramlan.9's log proved LOAD_DC stayed 1 and ADPF stayed 60).
+        lines.add(BOTW_TITLE_ID.equals(id) ? "DM_VK_MALI_LOAD_DC=2" : "DM_VK_MALI_LOAD_DC=1");
         lines.add("DM_VK_THERMAL_BG_C=72");
-        if (chip.tier == Tier.MALI_HIGH) {
+        if (BOTW_TITLE_ID.equals(id)) {
+            lines.add("DM_VK_COMPILER_BG_CORES=1");
+            lines.add("DM_VK_ADPF_CAP_PCT=100");
+        } else if (chip.tier == Tier.MALI_HIGH) {
             lines.add("DM_VK_COMPILER_BG_CORES=1");
             lines.add("DM_VK_ADPF_CAP_PCT=50");
         } else if (chip.tier == Tier.MALI_MID) {
@@ -331,8 +337,6 @@ public final class SocAutoTune {
             // still applies), and PROF on so the log carries mrt_dc/gpu-busy pace
             // counters for the next decision.
             lines.add("DM_VK_CHUNK=300");
-            lines.add("DM_VK_MALI_LOAD_DC=2");
-            lines.add("DM_VK_ADPF_CAP_PCT=100");
             lines.add("DM_VK_PROF=1");
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
             if (shouldUseBundledMaliSx2(c, id, chip)) {
