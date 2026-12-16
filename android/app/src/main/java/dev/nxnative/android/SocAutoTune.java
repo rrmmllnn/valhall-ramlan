@@ -345,16 +345,16 @@ public final class SocAutoTune {
             lines.add("DM_VK_FS_RELAXED=1");        // fp16 material fragment arithmetic; =0 off, =2 also Inputs/samples
             lines.add("DM_VK_POOL_FB=0");           // restore early-ZS on alpha-test grass; =1 back if pool textures go missing
             lines.add("DM_VK_INSTANCE=1");          // instanced vegetation runs; Game settings toggle writes the same key first when on
-            lines.add("DM_VK_MALI_NO_AFBC=3");      // AFBC on except danger pairs; =1 old behaviour if colours break
+            lines.add("DM_VK_MALI_NO_AFBC=1");      // AFBC on except danger pairs; =1 old behaviour if colours break
             lines.add("DM_VK_DISPATCH_DEFER=1");    // compute need not close the MRT pass; =0 old behaviour
-            lines.add("DM_RES_SCALE_MODE=both");    // 0.5x only POT shadow/cube + <=640 bloom targets; scene stays full; =off disables
+            lines.add("DM_RES_SCALE_MODE=off");    // 0.5x only POT shadow/cube + <=640 bloom targets; scene stays full; =off disables
             lines.add("DM_VK_TEX_ANISO_MAX=2");     // anisotropy cap; =0 guest samplers as-is
             lines.add("DM_VK_TEX_LOD_BIAS=0.5");    // +0.5 mip bias (float env); =0 off
             lines.add("DM_VK_GPU_FLOOR_PERIOD=16.7"); // ADPF span target 16.7 ms, clock floor higher; remove for 33.3
             // VRS 2x2 VFX skipped in ramlan.11: no fragment-shading-rate extension/feature/pipeline
             // state in the host and no provable VFX-only draw marker (see implementation report)
-            lines.add("DM_VK_CLASSIC_RP=1");        // classic render passes (MRT DC ops are in the rpkey since ramlan.8); =0 dynamic
-            lines.add("DM_VK_FB_LOOP=0");          // no attachment feedback-loop extensions; =1 back if decals go stale
+            lines.add("DM_VK_CLASSIC_RP=0");        // classic render passes (MRT DC ops are in the rpkey since ramlan.8); =0 dynamic
+            lines.add("DM_VK_FB_LOOP=1");          // no attachment feedback-loop extensions; =1 back if decals go stale
             lines.add("DM_VK_FRAME_RATE=0");        // release the ~60 Hz window frame-rate vote; =1 old behaviour
             lines.add("DM_VK_TEX_SOFT_LEVELS=2");   // soft textures drop 2 finest mips; =1 back if close textures blur
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
