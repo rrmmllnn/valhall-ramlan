@@ -397,7 +397,11 @@ void run(VkCommandBuffer cb, const Pass *p, VkDescriptorSet set, const void *pus
     vk.vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_COMPUTE, p->pipe_layout, 0, 1, &set, 0, NULL);
     vk.vkCmdPushConstants(cb, p->pipe_layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, p->push_size, push);
     vk.vkCmdDispatch(cb, gx, gy, 1);
-    vka_barrier(cb);
+    // ramlan.8: compute-to-compute scoped barrier between chain dispatches instead of a full
+    // ALL_COMMANDS drain (~19 per generating frame); DM_VK_BAR_SCOPED=0 restores full barriers.
+    // The barriers before the blit and after the chain stay full.
+    vka_barrier_stages(cb, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                       VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT);
 }
 void build_pyramid(VkCommandBuffer cb, size_t slot) {
     uint32_t push[5] = {F.ext.width, F.ext.height, F.level_size[0].width, F.level_size[0].height, 0};
@@ -474,18 +478,13 @@ int vka_lfg_frame(uint64_t serial, const int *crop, double period, uint64_t fenc
     F.no_room = 0; F.too_slow = 0;
     uint64_t rns = env_int("DM_LEMONFG_REFRESH_CAP", 1) ? vka_refresh_ns() : 0;
     if (make && rns && F.interval * 1e9 < 1.9 * (double)rns) { make = 0; F.no_room = 1; }
-    // ramlan.3/4: below ~17 real fps the inter-frame motion is too large for the warp
-    // (character/texture glitches) and the chain's GPU cost pushes the real rate lower still
-    // (slow-motion: BOTW's game speed follows the real rate, FG cannot fix that). Pause
-    // generation there: native pacing, freed GPU lets the real rate recover. ramlan.4 adds
-    // hysteresis + dwell: ramlan.3's single 55 ms threshold toggled pause/generate nearly
-    // every frame around 53-57 ms, which read as judder. Now pause only after 8 straight
-    // frames over DM_LEMONFG_MAX_INTERVAL_MS (default 50) and resume only after 12 straight
-    // frames under DM_LEMONFG_RESUME_INTERVAL_MS (default 42); between the thresholds the
-    // state holds. MAX 0 disables the pause entirely. ramlan.7: thresholds 60/48 -> 50/42
-    // (pause below 20 fps, resume above ~24 fps): at 17-20 fps the warp is worst and the
-    // chain's fixed GPU cost pushes the real rate lower, yet the old pause never engaged.
-    int max_ms = env_int("DM_LEMONFG_MAX_INTERVAL_MS", 50);
+    // ramlan.8: user decision -- Lemon FG stays on at any real rate, even below 20 fps;
+    // slow-motion is fought with chain cost (flow wiring, still passes, scoped barriers)
+    // and MRT bandwidth, never by pausing generation. The ramlan.7 earlier auto-pause
+    // (50/42 ms) was cancelled before delivery. MAX 0, the default now, disables the
+    // pause entirely; DM_LEMONFG_MAX_INTERVAL_MS=<ms> in env.txt re-enables the old
+    // hysteresis pause (8 frames over, 12 under RESUME) for A/B only.
+    int max_ms = env_int("DM_LEMONFG_MAX_INTERVAL_MS", 0);
     int resume_ms = env_int("DM_LEMONFG_RESUME_INTERVAL_MS", 42);
     if (max_ms <= 0) { F.paused_slow = 0; F.slow_streak = 0; F.fast_streak = 0; }
     else if (F.interval > 0) {
@@ -539,7 +538,9 @@ int vka_lfg_frame(uint64_t serial, const int *crop, double period, uint64_t fenc
                       VK_IMAGE_LAYOUT_GENERAL, 1, &b, filt);
     int ng = 0;
     if (make) {
-        vka_barrier(cb);
+        // ramlan.8: blit write -> compute read, scoped; the pre-blit barrier stays full.
+        vka_barrier_stages(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                           VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
         if (F.last_pyramid + 1 != count) build_pyramid(cb, 1 - slot);
         build_pyramid(cb, slot);
         F.last_pyramid = count;
@@ -553,7 +554,12 @@ int vka_lfg_frame(uint64_t serial, const int *crop, double period, uint64_t fenc
         run(cb, &F.median, F.flow_median_sets[slot], median_push, div_ceil(F.grid[0].width, 8),
             div_ceil(F.grid[0].height, 8));
         F.last_flow = count;
-        for (uint32_t pass = 0; pass < STILL_PASSES; pass++) {
+        // ramlan.8: at a large interval (>50 ms, under 20 fps) one still pass instead of
+        // three: pass 0 writes still_masks[0], which is STILL_FINAL, so generate reads the
+        // same mask image; the extra passes only refine it. Cheaper chain where the real
+        // rate needs the GPU most, at some HUD/still-mask quality.
+        uint32_t still_n = F.interval > 0.050 ? 1 : STILL_PASSES;
+        for (uint32_t pass = 0; pass < still_n; pass++) {
             uint32_t still_push[5] = {F.still_size.width, F.still_size.height, F.ext.width,
                                       F.ext.height, pass};
             run(cb, &F.still, F.still_sets[slot][pass], still_push, div_ceil(F.still_size.width, 8),
@@ -599,7 +605,7 @@ int vka_lfg_frame(uint64_t serial, const int *crop, double period, uint64_t fenc
     }
     F.generating = ng;
     set_reason(ng ? "generating (Lemon FG)"
-                  : F.too_slow ? "on (Lemon FG), paused below ~17 fps (motion too large to warp cleanly)"
+                  : F.too_slow ? "on (Lemon FG), paused by DM_LEMONFG_MAX_INTERVAL_MS"
                   : F.no_room ? "on (Lemon FG), no refresh left for a generated frame"
                               : "on (Lemon FG), waiting for a steady frame rate");
     return ng;

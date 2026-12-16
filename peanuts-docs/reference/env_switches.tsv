@@ -654,6 +654,7 @@ DM_VK_FOUT_RETYPE	switch	Enable fragment output bit-retype variants (default 1).
 DM_VK_LONG_SUB_MS	diagnostic	Log submissions taking longer than ms. [VALHALL]			
 DM_VK_MALI_KEEP_RTVIEW	switch	Retain dynamic-rendering RT views across passes (Arm Erratum 3786926). [VALHALL]			
 DM_VK_MALI_LOAD_DC	switch	Use LOAD_OP_DONT_CARE on fullscreen opaque non-discard passes on Mali TBDR. [VALHALL]			
+DM_VK_MRT_DC	switch	`0` disables dead MRT attachment load/store DONT_CARE (ramlan.8, default 1; vka_draw.c)
 DM_VK_MALI_NO_AFBC	switch	Disable AFBC on 10-bit packed / mutable targets on ARM Mali (default 1). [VALHALL]			
 DM_VK_OQ_STOP_REPORT	switch	Stop occlusion counting after last report ahead of next reset (default 1). [VALHALL]			
 DM_VK_PLACED_PROBE	switch	Probe unadvertised placed memory maps on launch (default 1). [VALHALL]			
@@ -667,7 +668,7 @@ DM_VK_TEX_RETYPE	switch	Enable integer-class texture view retype on graphics/com
 DM_VK_THERMAL_BG_C	switch	SoC Celsius threshold to throttle background shader compiles (default 72, 0=off). [VALHALL]			
 DM_VK_UB_DEFER_CROSS_PASS	switch	Keep deferred inline uniform writes across render passes on TBDR (default 1). [VALHALL]			
 DM_FG_ENGINE	switch	`lemon` (default in the ramlan build) or `lsfg`: the frame generation engine (vka_framegen.c); Lemon FG needs no Lossless.dll and works on Mali
-DM_LEMONFG_SCALE	switch	25..100 (default 33): Lemon FG chain resolution, % of the game extent (vka_lemonfg.c)
-DM_LEMONFG_MAX_INTERVAL_MS	switch	Lemon FG pauses after 8 straight frames over this real frame interval in ms (default 60, ~17 fps; 0 = never pause) (vka_lemonfg.c)
-DM_LEMONFG_RESUME_INTERVAL_MS	switch	paused Lemon FG resumes after 12 straight frames under this real frame interval in ms (default 48) (vka_lemonfg.c)
+DM_LEMONFG_SCALE	switch	25..100 (default 33; the launcher sends the user's flow setting, 25 for Ramlan): Lemon FG chain resolution, % of the game extent (vka_lemonfg.c)
+DM_LEMONFG_MAX_INTERVAL_MS	switch	Lemon FG pauses after 8 straight frames over this real frame interval in ms (default 0 = never pause, FG stays on at any real rate; set a value to re-enable the pause for A/B) (vka_lemonfg.c)
+DM_LEMONFG_RESUME_INTERVAL_MS	switch	paused Lemon FG resumes after 12 straight frames under this real frame interval in ms (default 42; only with DM_LEMONFG_MAX_INTERVAL_MS set) (vka_lemonfg.c)
 DM_LEMONFG_REFRESH_CAP	switch	`0` disables Lemon FG's refresh cap (vka_lemonfg.c)

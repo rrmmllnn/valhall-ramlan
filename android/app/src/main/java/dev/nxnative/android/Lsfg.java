@@ -104,6 +104,7 @@ final class Lsfg {
         env.add("DM_LSFG_MULT=" + multiplier(c));
         env.add("DM_LSFG_TARGET=" + target(c));
         env.add("DM_LSFG_FLOW=" + flow(c));
+        env.add("DM_LEMONFG_SCALE=" + flow(c));   // ramlan.8: the flow setting (25 for Ramlan) is the Lemon chain scale; before this it was inert and the chain ran at 33%
     }
 
     private static RadioGroup choice(Context c, int[] values, int current, String[] labels, java.util.function.IntConsumer pick) {
