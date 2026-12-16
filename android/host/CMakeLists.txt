@@ -120,10 +120,20 @@ set_source_files_properties(${HOST}/hle_mod.c PROPERTIES COMPILE_DEFINITIONS "DM
 add_library(bcdec STATIC ${GFX}/vk_android/bc_decoder.cpp ${GFX}/vk_android/vka_bc_decode.cpp ${GFX}/vk_android/vka_bc_astc.cpp)
 # ramlan: Lemon FG frame generation (GPL-3.0-or-later, dm/gfx/vk_android/lemon_fg) is
 # vka_lemonfg.c, picked up by the GFX_C glob below
+# ramlan.23: ZeroFG 1.3 (ZeroFGLabs/ZeroFG, Apache-2.0, dm/gfx/vk_android/zerofg/LICENSE),
+# vendored with its shipped SPIR-V; ReallyZero direct-RGBA8 form (fastest for Mali)
+file(GLOB ZFG_SRC CONFIGURE_DEPENDS ${GFX}/vk_android/zerofg/src/*.cc ${GFX}/vk_android/zerofg/src/df/*.cc ${GFX}/vk_android/zerofg/src/hud/*.cc)
+add_library(zerofg STATIC ${ZFG_SRC})
+target_include_directories(zerofg PUBLIC ${GFX}/vk_android/zerofg/include ${TP}/vulkan-headers/include
+                           PRIVATE ${GFX}/vk_android/zerofg/src ${GFX}/vk_android/zerofg/shaders/prebuilt/rc3)
+target_compile_features(zerofg PUBLIC cxx_std_20)
+target_compile_definitions(zerofg PRIVATE ZFG_DF_DIRECT_RGBA8=1)
+target_compile_options(zerofg PRIVATE -O2 -w -fvisibility=hidden)
 target_compile_features(bcdec PRIVATE cxx_std_17)
 target_compile_options(bcdec PRIVATE -O3 -Wno-narrowing -Wno-conversion)
 # dm/gfx without Metal: the NVN front (hle_nvn.c and its C helpers), nn::vi, nvdrv, the CPU texture code; the Vulkan replay (dm/gfx/vk_android) answers for the rest
 file(GLOB GFX_C CONFIGURE_DEPENDS ${GFX}/*.c ${GFX}/nvn/*.c ${GFX}/tex/*.c ${GFX}/vk_android/*.c)   # vk_android: the NVN → Vulkan replay
+list(APPEND GFX_C ${GFX}/vk_android/vka_zerofg.cpp)   # ramlan.23: ZeroFG C shim
 # Lossless Scaling frame generation (dm/gfx/vk_android/lsfg, ported from Eden): GPL-3.0-or-later, so a libnxhost.so built with it (the default) is GPL-3.0-or-later as a whole
 # (android/README.md, android/NOTICE.md). -DNX_LSFG=OFF (Gradle -PnxLsfg=false) leaves it out: the rest of nxnative is MIT, and vka_framegen.c then reports "not in this build"
 option(NX_LSFG "Lossless Scaling frame generation (GPL-3.0-or-later)" ON)
@@ -168,7 +178,7 @@ function(nxhost_add tgt game)
   add_custom_target(${tgt}_seed COMMAND ${Python3_EXECUTABLE} ${ROOT}/dm/games/game.py seed ${game} ${SEED_H} BYPRODUCTS ${SEED_H} COMMENT "prewarm seed ${game}")
   add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ASM_OUT} ${GAME_H} ${SEED_H})
   add_dependencies(${tgt} ${tgt}_seed)
-  target_link_libraries(${tgt} PRIVATE peanuts_rt bcdec)   # PEANUTS: the companion runtime; ramlan: Lemon FG
+  target_link_libraries(${tgt} PRIVATE peanuts_rt bcdec zerofg)   # PEANUTS: the companion runtime; ramlan: Lemon FG
   set_target_properties(${tgt} PROPERTIES LINKER_LANGUAGE CXX)   # PEANUTS: link with the C++ driver so libc++ comes in (the host is C)
   target_include_directories(${tgt} PRIVATE ${GEN}/${game} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/dav1d/include ${TP}/stb_vorbis ${HOST} ${NX_COOP_VENDOR_DIR})
   # DM_NUP_ZSTD: compressed files of a NUP container are decompressed with zstddec (dm/host/nup_image.h)
@@ -201,7 +211,7 @@ function(nxhost_add_generic tgt)
     DEPENDS ${PROFILE_DIR}/gen_runtime_profile.py ${ROOT}/dm/games/game.py
     COMMENT "generic host schema stamp")
   add_library(${tgt} SHARED ${HOST_C} ${GFX_C} ${ASM_OUT} ${PROFILE_DIR}/profile_rt.c ${SCHEMA_H})
-  target_link_libraries(${tgt} PRIVATE peanuts_rt bcdec)
+  target_link_libraries(${tgt} PRIVATE peanuts_rt bcdec zerofg)
   set_target_properties(${tgt} PROPERTIES LINKER_LANGUAGE CXX)
   target_include_directories(${tgt} PRIVATE ${GEN_INC} ${GEN} ${PROFILE_DIR} ${GFX}/nvn/include ${TP}/vulkan-headers/include ${TP}/libvpx ${TP}/libvpx/config ${TP}/dav1d/include ${TP}/stb_vorbis ${HOST} ${NX_COOP_VENDOR_DIR})   # (the co-op module, as the per-title hosts)
   target_compile_definitions(${tgt} PRIVATE _GNU_SOURCE DM_NUP_ZSTD DM_NSP_DIRECT PN_AMIIBO NX_COOP_VENDOR=${NX_COOP_VENDOR} $<$<BOOL:${NX_LSFG}>:NX_LSFG>)   # PEANUTS: DM_NSP_DIRECT (the reader of dumps is linked: NSP_C above), PN_AMIIBO (loader.c's hook into peanuts_amiibo.c)

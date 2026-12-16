@@ -377,6 +377,13 @@ public final class SocAutoTune {
             // Non-visual engine package only: overlap, mailbox, MRT DC (code), instance,
             // dispatch defer, encoder batching. Grass/shadow/visual cuts cancelled by user.
             lines.add("DM_VK_ENC_BATCH=16384");
+            // ramlan.23: ZeroFG ReallyZero (official 2.1.0's clean Mali FG), no culling,
+            // full image; env.txt DM_FG_ENGINE=lsfg returns to the old backend
+            lines.add("DM_FG_ENGINE=zerofg");
+            lines.add("DM_FG_MODE=0");
+            lines.add("DM_ZEROFG_MODE=0");
+            lines.add("DM_ZEROFG_BACKEND=0");
+            lines.add("DM_ZEROFG_RGBA8_OUT=1");
             lines.add("DM_VK_ENC_TAIL=65536");
             if (!Prefs.chosenFpsCap(c, id)) lines.add("DM_FPS_LIMIT=30");
             if (shouldUseBundledMaliSx2(c, id, chip)) {
